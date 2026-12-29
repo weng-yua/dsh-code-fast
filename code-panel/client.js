@@ -352,8 +352,8 @@ window.__ModuleLoader__.load({
         }
         if (file.phase === 'loading' || draft === null) return h('div', { className: 'dsh-cp-note' }, translate('loading'))
         if (mode === 'changes') {
-          if (git.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
           if (git.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: git.message }))
+          if (git.phase !== 'ready') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
           if (git.data.kind === 'no-repo') return h('div', { className: 'dsh-cp-note' }, translate('noRepo'))
           if (git.data.kind === 'clean') return h('div', { className: 'dsh-cp-note' }, translate('clean'))
           if (git.data.diff === undefined) return h('div', { className: 'dsh-cp-note' }, reasonOf(translate, git.data))
@@ -366,8 +366,8 @@ window.__ModuleLoader__.load({
             if (shown.data.diff === undefined) return h('div', { className: 'dsh-cp-note' }, translate('clean'))
             return h('div', { className: 'dsh-cp-list' }, viewer(shown.data.diff, shown.rev.slice(0, 8) + '.diff', 'dsh-cp-pre'))
           }
-          if (history.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
           if (history.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: history.message }))
+          if (history.phase !== 'ready') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
           if (history.data.kind === 'no-repo') return h('div', { className: 'dsh-cp-note' }, translate('noRepo'))
           const commits = history.data.commits || []
           if (commits.length === 0) return h('div', { className: 'dsh-cp-note' }, translate('noCommits'))
@@ -450,7 +450,14 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'dsh-cp-button', onClick: quote, title: translate('quoteHint') }, translate('quote')),
             h('button', { type: 'button', className: 'dsh-cp-button', disabled: !dirty || status.kind === 'saving', onClick: save }, translate('save')),
             h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setRevision(value => value + 1) } }, translate('reload'))),
-          h('div', { className: 'dsh-cp-content' }, content())))
+          h('div', { className: 'dsh-cp-content' }, (() => {
+            try {
+              return content()
+            } catch (error) {
+              report('render failed: ' + String(error && error.stack !== undefined ? error.stack : error))
+              return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: String(error && error.message !== undefined ? error.message : error) }))
+            }
+          })())))
     }
 
     /** Search tab body: file names or file contents, clicking a hit opens it in a file tab. */
