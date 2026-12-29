@@ -327,13 +327,13 @@ window.__ModuleLoader__.load({
         path: name,
         onLoadFailure: () => undefined,
       }, { fallback: h('pre', { className: fallbackClass }, code) })
-      const modeTabs = ['changes', 'log'].map(key => h('button', {
+      const modeTabs = [['editor', 'edit'], ['changes', 'changes'], ['log', 'log']].map(([key, label]) => h('button', {
         key,
         type: 'button',
         className: 'dsh-cp-tab',
         'data-active': mode === key ? 'true' : 'false',
         onClick: () => { setMode(key) },
-      }, translate(key)))
+      }, translate(label)))
       const note = (() => {
         if (path === undefined) return { text: translate('missing'), tone: 'warn' }
         if (file.phase === 'loading') return { text: translate('loading'), tone: 'quiet' }
