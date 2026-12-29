@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Citar la selección",
+    "description": "Tras seleccionar texto en la vista previa de archivos (o hacer clic derecho en una línea), el botón de cita de la barra del documento o «Citar en el chat» del menú contextual insertan ese texto y su ruta como cita en el cuadro de entrada."
+  }
+}

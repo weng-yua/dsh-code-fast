@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Fenêtre de terminal",
+    "description": "Le bouton Terminal de l’en-tête de la page de fichiers ou de l’aperçu ouvre une fenêtre flottante : elle lance le dernier shell utilisé, se déplace par sa barre de titre, se redimensionne par son coin, et fermer l’onglet demande l’arrêt du processus."
+  }
+}

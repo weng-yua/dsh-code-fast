@@ -1,0 +1,3 @@
+- insert:
+    - id: terminal-window
+      name: '@local/dsh-terminal-window'

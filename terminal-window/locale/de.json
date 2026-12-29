@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Terminalfenster",
+    "description": "Terminal in der Kopfzeile der Dateiseite oder der Dateivorschau öffnet ein schwebendes Terminalfenster: Es startet die zuletzt verwendete Shell, lässt sich an der Titelleiste verschieben und an der Ecke skalieren; das Schließen des Tabs beendet den Prozess."
+  }
+}

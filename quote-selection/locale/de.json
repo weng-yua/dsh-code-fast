@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auswahl zitieren",
+    "description": "Nach dem Markieren von Text in der Dateivorschau rechts (oder einem Rechtsklick auf eine Zeile) fügt die Zitat-Schaltfläche in der Dokumentleiste oder \"Im Chat zitieren\" im Kontextmenü den Text samt Dateipfad als Zitat in das Eingabefeld ein."
+  }
+}

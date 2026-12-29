@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Janela de terminal",
+    "description": "O botão Terminal no cabeçalho da página de arquivos ou da pré-visualização abre uma janela flutuante: inicia o último shell usado, move-se pela barra de título, redimensiona pelo canto e fechar a aba pede o encerramento do processo."
+  }
+}

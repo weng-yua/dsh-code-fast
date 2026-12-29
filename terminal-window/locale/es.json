@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Ventana de terminal",
+    "description": "Pulsa Terminal en la cabecera de la página de archivos o de la vista previa para abrir una ventana flotante: lanza el último shell usado, se mueve desde su barra de título, se redimensiona desde la esquina y cerrar la pestaña pide terminar el proceso."
+  }
+}

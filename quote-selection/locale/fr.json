@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Citer la sélection",
+    "description": "Après avoir sélectionné du texte dans l’aperçu de fichier (ou un clic droit sur une ligne), le bouton de citation de la barre du document ou « Citer dans le chat » du menu contextuel insèrent ce texte et son chemin comme citation dans la zone de saisie."
+  }
+}

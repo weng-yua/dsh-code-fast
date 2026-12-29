@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Quote selection",
+    "description": "After selecting text in the right-side file preview (or right-clicking a line), press the quote button in the document toolbar or choose \"Quote in chat\" in the context menu to insert that text and its file path into the composer as a quote."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Terminal window",
+    "description": "Press Terminal in the Sidebar files page or file preview header to pop up a floating terminal window. It launches the last used shell, moves by its title bar, resizes from its corner, and closing the terminal tab asks the process to end."
+  }
+}

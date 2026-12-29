@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Citar seleção",
+    "description": "Depois de selecionar texto na pré-visualização (ou clicar com o botão direito em uma linha), o botão de citação da barra do documento ou «Citar no chat» no menu de contexto inserem esse texto e o caminho do arquivo como citação na caixa de entrada."
+  }
+}
