@@ -1,0 +1,3 @@
+- insert:
+    - id: git-diff
+      name: '@local/dsh-git-diff'

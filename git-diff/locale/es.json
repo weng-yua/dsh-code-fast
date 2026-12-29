@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git diff",
+    "description": "Pulsa Git diff en la cabecera de la vista previa para abrir un panel con los cambios sin confirmar de ese archivo respecto a HEAD, como diff unificado +/-. Avisa cuando el archivo no está en un repositorio git, permite actualizar y se cierra con Escape."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git diff",
+    "description": "Press Git diff in the Sidebar file-preview header to open a panel with the uncommitted changes of that file against HEAD, as a unified +/- diff. It reports when the file is not inside a git repository, can refresh, and closes with Escape."
+  }
+}

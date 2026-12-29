@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git diff",
+    "description": "O botão Git diff no cabeçalho da pré-visualização abre um painel com as alterações não confirmadas do arquivo em relação ao HEAD, como diff unificado +/-. Avisa quando o arquivo não está em um repositório git, permite atualizar e fecha com Escape."
+  }
+}

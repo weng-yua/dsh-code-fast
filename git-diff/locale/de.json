@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git diff",
+    "description": "Git diff in der Kopfzeile der Dateivorschau öffnet ein Panel mit den nicht übernommenen Änderungen dieser Datei gegenüber HEAD als einheitlichen +/- Diff. Liegt die Datei in keinem git-Repository, sagt es das; das Panel lässt sich aktualisieren und mit Escape schließen."
+  }
+}

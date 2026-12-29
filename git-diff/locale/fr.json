@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git diff",
+    "description": "Le bouton Git diff de l’en-tête de l’aperçu ouvre un panneau affichant les modifications non validées du fichier par rapport à HEAD, en diff unifié +/-. Il signale un fichier hors dépôt git, permet d’actualiser et se ferme avec Échap."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Git diff",
+    "description": "在右侧栏的文件预览标题栏点「Git diff」，弹出面板显示这个文件相对 HEAD 的未提交改动（上下排列的 +/- 统一 diff）；文件不在 git 仓库时给出提示，可刷新或按 Esc 关闭。"
+  }
+}
