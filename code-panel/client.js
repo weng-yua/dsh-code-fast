@@ -378,14 +378,37 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cp-itemPath' }, commit.hash.slice(0, 8) + ' · ' + commit.date + ' · ' + commit.author))))
         }
         const lineCount = draft.split('\n').length
+        /** Big files skip highlighting and the line gutter: per-line nodes would freeze the page. */
+        if (draft.length > 200000 || lineCount > 3000) {
+          return h('textarea', {
+            className: 'dsh-cp-input',
+            value: draft,
+            spellCheck: false,
+            wrap: 'off',
+            'aria-label': translate('edit'),
+            onChange: event => { setDraft(event.target.value) },
+            onKeyDown: event => {
+              if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
+                event.preventDefault()
+                save()
+              }
+            },
+          })
+        }
         return h('div', { className: 'dsh-cp-editor' },
           h('div', { className: 'dsh-cp-gutter', ref: gutterRef },
-            Array.from({ length: lineCount }, (unused, index) => h('div', { key: index }, index + 1))),
+            Array.from({ length: Math.min(lineCount, 3000) }, (unused, index) => h('div', { key: index }, index + 1))),
           h('div', { className: 'dsh-cp-stack' },
             h('pre', {
               className: 'dsh-cp-layer dsh-cp-highlight',
               ref: preRef,
-              dangerouslySetInnerHTML: { __html: highlight(draft, languageOf(path)) },
+              dangerouslySetInnerHTML: { __html: (() => {
+                try {
+                  return highlight(draft, languageOf(path))
+                } catch (error) {
+                  return escapeHtml(draft)
+                }
+              })() },
             }),
             h('textarea', {
               className: 'dsh-cp-layer dsh-cp-over',
