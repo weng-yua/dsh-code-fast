@@ -35,7 +35,13 @@ async function read(ctx, request) {
   }
   if (!info.isFile()) return json({ kind: 'not-file' }, 400)
   if (info.size > MAX_BYTES) return json({ kind: 'too-large', size: info.size }, 413)
-  const decoded = decode(await readFile(target.path))
+  let buffer
+  try {
+    buffer = await readFile(target.path)
+  } catch (error) {
+    return json({ kind: 'error', message: error.message ?? 'read failed' }, 500)
+  }
+  const decoded = decode(buffer)
   if (decoded === undefined) return json({ kind: 'binary' }, 415)
   return json({
     kind: 'text',
@@ -64,9 +70,14 @@ async function save(ctx, request) {
   } catch (error) {
     return json({ kind: 'missing' }, 404)
   }
+  if (!info.isFile()) return json({ kind: 'not-file' }, 400)
   if (Number(mtimeMs) !== info.mtimeMs) return json({ kind: 'stale', mtimeMs: info.mtimeMs }, 409)
   const payload = (eol === 'crlf' ? text.replace(/\r\n/gu, '\n').replace(/\n/gu, '\r\n') : text.replace(/\r\n/gu, '\n'))
-  await writeFile(target.path, (bom === true ? '\uFEFF' : '') + payload, 'utf8')
+  try {
+    await writeFile(target.path, (bom === true ? '\uFEFF' : '') + payload, 'utf8')
+  } catch (error) {
+    return json({ kind: 'error', message: error.message ?? 'write failed' }, 500)
+  }
   const after = await stat(target.path)
   return json({ kind: 'saved', mtimeMs: after.mtimeMs })
 }

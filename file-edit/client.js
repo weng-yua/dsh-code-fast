@@ -90,6 +90,7 @@ window.__ModuleLoader__.load({
 .dsh-fe-button { flex: none; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 11px; cursor: pointer; }
 .dsh-fe-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .dsh-fe-button:disabled { opacity: 0.5; cursor: default; }
+.dsh-fe-content { display: flex; flex: 1; min-height: 0; }
 .dsh-fe-input { flex: 1; box-sizing: border-box; width: 100%; min-height: 0; margin: 0; padding: 12px 14px; border: 0; background: none; color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; tab-size: 4; resize: none; outline: none; }
 .dsh-fe-note-page { display: flex; align-items: center; justify-content: center; height: 100%; padding: 24px; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-family); font-size: 13px; text-align: center; }
 `
@@ -263,7 +264,7 @@ window.__ModuleLoader__.load({
               onClick: () => { setRevision(value => value + 1) },
             }, translate('reload')),
           ),
-          h('div', { className: 'dsh-fe-content', style: { display: 'flex', flex: 1, minHeight: 0 } }, content()),
+          h('div', { className: 'dsh-fe-content' }, content()),
         ),
       )
     }
