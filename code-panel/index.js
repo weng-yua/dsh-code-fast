@@ -11,6 +11,9 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 const FILE_ROUTE = '/api/plugin-code-panel/file'
 const GIT_ROUTE = '/api/plugin-code-panel/git'
 const SEARCH_ROUTE = '/api/plugin-code-panel/search'
+const LIST_ROUTE = '/api/plugin-code-panel/list'
+/** Entries kept for one directory listing. */
+const MAX_ENTRIES = 2000
 /** Largest file the panel loads or edits. */
 const MAX_BYTES = 2 * 1024 * 1024
 /** Directories never descended into by the search. */
@@ -51,6 +54,12 @@ export function apply(ctx) {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: request => search(ctx, request),
+  })
+  ctx.connection.fetch.register({
+    path: LIST_ROUTE,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: request => listing(ctx, request),
   })
 }
 
@@ -191,6 +200,32 @@ async function countChanges(repoRoot, repoPath, untracked) {
     : await git(['diff', '--numstat', 'HEAD', '--', repoPath], repoRoot)
   const [added, deleted] = stats.stdout.trim().split(/\s+/u)
   return { added: Number(added) || 0, deleted: Number(deleted) || 0 }
+}
+
+/** One directory of the workspace, for the lazy tree: directories first, then names. */
+async function listing(ctx, request) {
+  const query = new URL(request.url).searchParams
+  const scope = await ctx.workspaceFiles.scopeOf(query.get('sessionId'), request.signal)
+  if (scope === undefined) return json({ kind: 'no-session' }, 404)
+  const roots = scope.roots.filter(root => root.host.kind === 'local').map(root => root.rootDir)
+  if (roots.length === 0) return json({ kind: 'no-roots' })
+  const root = roots[0]
+  const requested = query.get('path')
+  const target = requested === null || requested === '' ? root : requested
+  if (!isAbsolute(target)) return json({ kind: 'error', message: 'path must be absolute' }, 400)
+  if (!contains(root, target)) return json({ kind: 'out-of-scope' }, 403)
+  let entries
+  try {
+    entries = await readdir(target, { withFileTypes: true })
+  } catch (error) {
+    return json({ kind: 'failed', message: error.message ?? 'cannot list' }, 500)
+  }
+  const listing = entries
+    .filter(entry => !entry.name.startsWith('.'))
+    .map(entry => ({ name: entry.name, path: join(target, entry.name), dir: entry.isDirectory() }))
+    .sort((left, right) => (left.dir === right.dir ? left.name.localeCompare(right.name) : left.dir ? -1 : 1))
+    .slice(0, MAX_ENTRIES)
+  return json({ kind: 'entries', root, path: target, entries: listing })
 }
 
 /** Search file names or file contents under the Session's local workspace roots. */

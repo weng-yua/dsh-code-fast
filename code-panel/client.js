@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
     const FILE_ROUTE = '/api/plugin-code-panel/file'
     const GIT_ROUTE = '/api/plugin-code-panel/git'
     const SEARCH_ROUTE = '/api/plugin-code-panel/search'
+    const LIST_ROUTE = '/api/plugin-code-panel/list'
 
     const zh = {
       open: '代码', openHint: '在侧栏用代码面板打开这个文件', search: '搜索', searchHint: '在侧栏搜索文件名或内容',
@@ -29,6 +30,7 @@ window.__ModuleLoader__.load({
       queryHint: '输入关键字，回车搜索', byName: '文件名', byContent: '内容', searching: '搜索中…',
       noResults: '没有找到结果', truncated: '只显示前 200 条，共扫描 {scanned} 个文件', empty: '先输入关键字',
       results: '{count} 条结果',
+      filesTitle: '工作区文件', filesGuide: '浏览工作区文件，可按文件名或内容搜索',
     }
     const en = {
       open: 'Code', openHint: 'Open this file in the Sidebar code panel', search: 'Search', searchHint: 'Search file names or contents in the Sidebar',
@@ -43,6 +45,7 @@ window.__ModuleLoader__.load({
       queryHint: 'Type a keyword and press Enter', byName: 'Name', byContent: 'Content', searching: 'Searching…',
       noResults: 'No results', truncated: 'Showing the first 200 of {scanned} scanned files', empty: 'Type a keyword first',
       results: '{count} results',
+      filesTitle: 'Workspace files', filesGuide: 'Browse the workspace and search file names or contents',
     }
 
     const css = `
@@ -396,6 +399,125 @@ window.__ModuleLoader__.load({
           foot))
     }
 
+    /** Files page body: a lazy workspace tree with a name/content search on top. */
+    function FilePanel(props) {
+      const { sessionId, t, openFile } = props
+      const translate = typeof t === 'function' ? t : key => key
+      const [levels, setLevels] = React.useState({})
+      const [opened, setOpened] = React.useState({})
+      const [query, setQuery] = React.useState('')
+      const [mode, setMode] = React.useState('name')
+      const [results, setResults] = React.useState(undefined)
+      const [note, setNote] = React.useState(undefined)
+      const loadDir = path => {
+        const key = path === undefined ? '' : path
+        const url = LIST_ROUTE + '?sessionId=' + encodeURIComponent(sessionId) + (path === undefined ? '' : '&path=' + encodeURIComponent(path))
+        setLevels(state => ({ ...state, [key]: { phase: 'loading' } }))
+        fetchJson(url, { headers: { accept: 'application/json' } })
+          .then(result => {
+            if (result.data.kind !== 'entries') {
+              setNote(reasonOf(translate, result.data))
+              setLevels(state => ({ ...state, [key]: { phase: 'failed' } }))
+              return
+            }
+            setNote(undefined)
+            setLevels(state => ({ ...state, [key]: { phase: 'ready', entries: result.data.entries } }))
+          })
+          .catch(error => {
+            setNote(String(error.message !== undefined ? error.message : error))
+            setLevels(state => ({ ...state, [key]: { phase: 'failed' } }))
+          })
+      }
+      React.useEffect(() => {
+        setOpened({})
+        setLevels({})
+        loadDir(undefined)
+      }, [sessionId])
+      const toggle = entry => {
+        if (!entry.dir) {
+          Promise.resolve(openFile(entry.path)).catch(error => { console.warn('code-panel: open failed:', error) })
+          return
+        }
+        setOpened(state => ({ ...state, [entry.path]: state[entry.path] !== true }))
+        if (levels[entry.path] === undefined) loadDir(entry.path)
+      }
+      const run = () => {
+        const term = query.trim()
+        if (term === '') { setResults(undefined); return }
+        setResults({ phase: 'loading' })
+        const url = SEARCH_ROUTE + '?sessionId=' + encodeURIComponent(sessionId) + '&mode=' + mode + '&q=' + encodeURIComponent(term)
+        fetchJson(url, { headers: { accept: 'application/json' } })
+          .then(result => setResults({ phase: 'ready', data: result.data }))
+          .catch(error => setResults({ phase: 'failed', message: String(error.message !== undefined ? error.message : error) }))
+      }
+      const treeRows = () => {
+        const list = []
+        const walk = (dir, depth) => {
+          const level = levels[dir === undefined ? '' : dir]
+          if (level === undefined || level.phase !== 'ready') return
+          for (const entry of level.entries) {
+            const isOpen = opened[entry.path] === true
+            list.push(h('button', {
+              key: entry.path,
+              type: 'button',
+              className: 'dsh-cp-item dsh-cp-row',
+              style: { paddingLeft: 8 + depth * 14 },
+              title: entry.path,
+              onClick: () => { toggle(entry) },
+            }, h('span', { className: 'dsh-cp-itemName' }, (entry.dir ? (isOpen ? '▾ ' : '▸ ') : '') + entry.name)))
+            if (entry.dir && isOpen) walk(entry.path, depth + 1)
+          }
+        }
+        walk(undefined, 0)
+        if (note !== undefined) list.push(h('div', { key: 'note', className: 'dsh-cp-foot' }, note))
+        return list
+      }
+      const resultRows = () => {
+        if (results === undefined) return []
+        if (results.phase === 'loading') return [h('div', { key: 'loading', className: 'dsh-cp-note' }, translate('searching'))]
+        if (results.phase === 'failed') return [h('div', { key: 'failed', className: 'dsh-cp-note' }, translate('failed', { message: results.message }))]
+        const data = results.data
+        if (data.kind !== 'results') return [h('div', { key: 'other', className: 'dsh-cp-note' }, reasonOf(translate, data))]
+        if ((data.items || []).length === 0) return [h('div', { key: 'empty', className: 'dsh-cp-note' }, translate('noResults'))]
+        return (data.items || []).map((item, index) => h('button', {
+          key: item.path + ':' + String(item.line === undefined ? '' : item.line) + ':' + index,
+          type: 'button',
+          className: 'dsh-cp-item',
+          onClick: () => { Promise.resolve(openFile(item.path)).catch(error => { console.warn('code-panel: open failed:', error) }) },
+        },
+        h('span', { className: 'dsh-cp-itemName' }, item.name),
+        item.line === undefined
+          ? h('span', { className: 'dsh-cp-itemPath' }, item.path)
+          : h('span', { className: 'dsh-cp-itemLine' }, item.line + ': ' + item.text)))
+      }
+      const searching = query.trim() !== ''
+      return h(React.Fragment, null,
+        h('style', null, css),
+        h('div', { className: 'dsh-cp-body' },
+          h('div', { className: 'dsh-cp-query' },
+            h('input', {
+              className: 'dsh-cp-field',
+              value: query,
+              placeholder: translate('queryHint'),
+              'aria-label': translate('search'),
+              onChange: event => { setQuery(event.target.value) },
+              onKeyDown: event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  run()
+                }
+                if (event.key === 'Escape') setQuery('')
+              },
+            }),
+            h('div', { className: 'dsh-cp-tabs' },
+              h('button', { type: 'button', className: 'dsh-cp-tab', 'data-active': mode === 'name' ? 'true' : 'false', onClick: () => { setMode('name') } }, translate('byName')),
+              h('button', { type: 'button', className: 'dsh-cp-tab', 'data-active': mode === 'content' ? 'true' : 'false', onClick: () => { setMode('content') } }, translate('byContent'))),
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: run }, translate('search')),
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setLevels({}); loadDir(undefined) }, title: translate('reload') }, translate('reload')),
+            typeof props.renderSlot === 'function' ? props.renderSlot('sidebar.right.tab.files.actions') : null),
+          h('div', { className: 'dsh-cp-content' }, h('div', { className: 'dsh-cp-list' }, searching ? resultRows() : treeRows()))))
+    }
+
     return {
       inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
       apply(ctx) {
@@ -442,6 +564,26 @@ window.__ModuleLoader__.load({
           multiple: false,
           title: () => t('search'),
         }), 'code-panel: search tab type')
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: ID + '/files',
+          kind: 'files',
+          priority: 'extension',
+          title: () => t('filesTitle'),
+          guide: [{
+            id: 'workspace',
+            commandId: 'workspace.files',
+            order: 10,
+            title: () => t('filesTitle'),
+            description: () => t('filesGuide'),
+          }],
+        }), 'code-panel: files tab type')
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: ID + '/files',
+          locale: NS,
+          children: { 'sidebar.right.tab.files.actions': { kind: 'list', scope: 'session' } },
+          inject: sessionId => ({ openFile: path => openFile(sessionId, path) }),
+        }, FilePanel))
         ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
           name: 'sidebar.right.tab.document.actions',
           id: 'code-panel',
