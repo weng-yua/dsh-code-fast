@@ -1,0 +1,3 @@
+- insert:
+    - id: code-panel
+      name: '@local/dsh-code-panel'

@@ -1,0 +1,474 @@
+/**
+ * Client half of the code-panel bundle: one tab per file with view/edit/git-changes/git-log modes,
+ * plus a search tab for file names and file contents.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-code-panel',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    const NS = 'codePanel'
+    const ID = '@local/dsh-code-panel'
+    const FILE_KIND = 'code-file'
+    const SEARCH_KIND = 'code-search'
+    const FILE_ROUTE = '/api/plugin-code-panel/file'
+    const GIT_ROUTE = '/api/plugin-code-panel/git'
+    const SEARCH_ROUTE = '/api/plugin-code-panel/search'
+
+    const zh = {
+      open: '代码', openHint: '在侧栏用代码面板打开这个文件', search: '搜索', searchHint: '在侧栏搜索文件名或内容',
+      view: '查看', edit: '编辑', changes: '变更', log: '记录', title: '代码',
+      save: '保存', saving: '保存中…', saved: '已保存', reload: '刷新', loading: '读取中…', dirty: '有未保存的修改',
+      failed: '失败：{message}', stale: '文件在磁盘上已被改动，刷新后再改', binary: '不是 UTF-8 文本，不能编辑',
+      tooLarge: '文件超过 2 MB', notFile: '不是普通文件', forbidden: '.git 目录里的文件不可写入',
+      noSession: '找不到对应的会话', outOfScope: '不在会话的工作区里', missing: '这个标签没有记住文件路径',
+      clean: '没有未提交的改动', noRepo: '这个文件不在 git 仓库里', untracked: '未跟踪文件',
+      commits: '提交记录', back: '返回变更', noCommits: '这个文件没有提交记录',
+      quote: '加入对话', quoteHint: '选中内容后引用选中部分，没选中则引用文件路径', quoted: '已加入对话',
+      queryHint: '输入关键字，回车搜索', byName: '文件名', byContent: '内容', searching: '搜索中…',
+      noResults: '没有找到结果', truncated: '只显示前 200 条，共扫描 {scanned} 个文件', empty: '先输入关键字',
+      results: '{count} 条结果',
+    }
+    const en = {
+      open: 'Code', openHint: 'Open this file in the Sidebar code panel', search: 'Search', searchHint: 'Search file names or contents in the Sidebar',
+      view: 'View', edit: 'Edit', changes: 'Changes', log: 'History', title: 'Code',
+      save: 'Save', saving: 'Saving…', saved: 'Saved', reload: 'Refresh', loading: 'Loading…', dirty: 'Unsaved changes',
+      failed: 'Failed: {message}', stale: 'The file changed on disk; refresh before editing', binary: 'Not UTF-8 text; editing is not supported',
+      tooLarge: 'This file is over 2 MB', notFile: 'Not a regular file', forbidden: 'Files inside .git cannot be written',
+      noSession: 'The Session no longer exists', outOfScope: 'Outside the Session workspace', missing: 'This tab lost track of its file path',
+      clean: 'No uncommitted changes', noRepo: 'This file is not inside a git repository', untracked: 'Untracked file',
+      commits: 'Commits', back: 'Back to changes', noCommits: 'No commits touch this file',
+      quote: 'Add to chat', quoteHint: 'Quote the selection, or the file path when nothing is selected', quoted: 'Added to chat',
+      queryHint: 'Type a keyword and press Enter', byName: 'Name', byContent: 'Content', searching: 'Searching…',
+      noResults: 'No results', truncated: 'Showing the first 200 of {scanned} scanned files', empty: 'Type a keyword first',
+      results: '{count} results',
+    }
+
+    const css = `
+.dsh-cp-action { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 6px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 11px; line-height: 16px; white-space: nowrap; cursor: pointer; }
+.dsh-cp-action:hover, .dsh-cp-action:focus-visible { background: var(--dsw-alias-interactive-bg-hover); outline: none; }
+.dsh-cp-body { display: flex; flex-direction: column; box-sizing: border-box; height: 100%; min-height: 0; }
+.dsh-cp-head { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 34px; padding: 5px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
+.dsh-cp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dsw-font-family); font-size: 12px; color: var(--dsw-alias-label-primary); }
+.dsh-cp-meta { flex: none; color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-family); font-size: 11px; }
+.dsh-cp-warn { color: var(--dsw-alias-label-primary-bluish); }
+.dsh-cp-spacer { flex: 1; }
+.dsh-cp-tabs { display: inline-flex; flex: none; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); overflow: hidden; }
+.dsh-cp-tab { height: 22px; padding: 0 8px; border: 0; background: none; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-family); font-size: 11px; cursor: pointer; }
+.dsh-cp-tab + .dsh-cp-tab { border-left: 0.5px solid var(--dsw-alias-border-l4); }
+.dsh-cp-tab[data-active="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dsh-cp-tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-cp-button { flex: none; height: 24px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 11px; cursor: pointer; }
+.dsh-cp-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-cp-button:disabled { opacity: 0.5; cursor: default; }
+.dsh-cp-content { display: flex; flex: 1; min-height: 0; overflow: auto; }
+.dsh-cp-note { display: flex; align-items: center; justify-content: center; width: 100%; padding: 24px; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-family); font-size: 13px; text-align: center; }
+.dsh-cp-pre { margin: 0; padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre; }
+.dsh-cp-input { flex: 1; box-sizing: border-box; width: 100%; min-height: 0; margin: 0; padding: 12px 14px; border: 0; background: none; color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; tab-size: 4; resize: none; outline: none; }
+.dsh-cp-query { display: flex; flex: none; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
+.dsh-cp-field { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; outline: none; }
+.dsh-cp-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+.dsh-cp-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border: 0; border-bottom: 0.5px solid var(--dsw-alias-border-l3); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; text-align: left; cursor: pointer; }
+.dsh-cp-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-cp-itemName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cp-itemPath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.dsh-cp-itemLine { overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+.dsh-cp-foot { flex: none; padding: 4px 10px; border-top: 0.5px solid var(--dsw-alias-border-l3); color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-family); font-size: 11px; }
+`
+
+    /** Last path segment, for titles and labels. */
+    function fileNameOf(path) {
+      const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+      return index < 0 ? path : path.slice(index + 1)
+    }
+
+    /** One JSON answer from the Host, with the status code kept for the caller. */
+    function fetchJson(url, init) {
+      return fetch(url, init).then(response => response.json()
+        .catch(() => ({ kind: 'error', message: 'HTTP ' + response.status }))
+        .then(data => ({ ok: response.ok, data })))
+    }
+
+    /** Human-readable reason for one Host answer. */
+    function reasonOf(translate, data) {
+      if (data === null || data === undefined) return translate('failed', { message: 'unknown' })
+      if (data.kind === 'binary') return translate('binary')
+      if (data.kind === 'too-large') return translate('tooLarge')
+      if (data.kind === 'not-file') return translate('notFile')
+      if (data.kind === 'forbidden') return translate('forbidden')
+      if (data.kind === 'no-session') return translate('noSession')
+      if (data.kind === 'out-of-scope') return translate('outOfScope')
+      if (data.kind === 'missing') return translate('failed', { message: 'missing' })
+      if (data.kind === 'stale') return translate('stale')
+      return translate('failed', { message: String(data.message !== undefined ? data.message : data.kind) })
+    }
+
+    /** Preview-header action: open this file in the code panel tab. */
+    function OpenButton(props) {
+      const { t, openFile } = props
+      const translate = typeof t === 'function' ? t : key => key
+      const [busy, setBusy] = React.useState(false)
+      const click = () => {
+        if (busy) return
+        setBusy(true)
+        Promise.resolve(openFile(props.absolutePath))
+          .catch(error => { console.warn('code-panel: open failed:', error) })
+          .then(() => { setBusy(false) })
+      }
+      return h(React.Fragment, null,
+        h('style', null, css),
+        h('button', {
+          type: 'button', className: 'dsh-cp-action', title: translate('openHint'), 'aria-label': translate('open'),
+          onPointerDown: event => { event.preventDefault() },
+          onClick: click,
+        }, h('span', null, translate('open'))))
+    }
+
+    /** File tab header action: open the search tab. */
+    function SearchButton(props) {
+      const { t, openSearch } = props
+      const translate = typeof t === 'function' ? t : key => key
+      return h(React.Fragment, null,
+        h('style', null, css),
+        h('button', {
+          type: 'button', className: 'dsh-cp-action', title: translate('searchHint'), 'aria-label': translate('search'),
+          onPointerDown: event => { event.preventDefault() },
+          onClick: () => { Promise.resolve(openSearch()).catch(error => { console.warn('code-panel: search failed:', error) }) },
+        }, h('span', null, translate('search'))))
+    }
+
+    /** Tab body: one file, switching between view, edit, uncommitted changes and history. */
+    function FileBody(props) {
+      const { sessionId, t, useTabInfo, renderFactorySlot, pathOf, inputActions } = props
+      const translate = typeof t === 'function' ? t : key => key
+      const { tab } = useTabInfo()
+      const path = pathOf(tab.id)
+      const [mode, setMode] = React.useState('view')
+      const [revision, setRevision] = React.useState(0)
+      const [file, setFile] = React.useState({ phase: 'loading' })
+      const [git, setGit] = React.useState({ phase: 'idle' })
+      const [history, setHistory] = React.useState({ phase: 'idle' })
+      const [shown, setShown] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
+      const [status, setStatus] = React.useState({ kind: 'idle' })
+      const bodyRef = React.useRef(null)
+      React.useEffect(() => {
+        if (path === undefined) return undefined
+        const controller = new AbortController()
+        setFile({ phase: 'loading' })
+        setDraft(null)
+        const query = 'sessionId=' + encodeURIComponent(sessionId) + '&path=' + encodeURIComponent(path)
+        fetchJson(FILE_ROUTE + '?' + query, { signal: controller.signal, headers: { accept: 'application/json' } })
+          .then(result => {
+            if (controller.signal.aborted) return
+            if (result.data.kind === 'text') {
+              setFile({ phase: 'ready', data: result.data })
+              setDraft(result.data.text)
+              return
+            }
+            setFile({ phase: 'problem', data: result.data })
+          })
+          .catch(error => {
+            if (controller.signal.aborted || error.name === 'AbortError') return
+            setFile({ phase: 'failed', message: String(error.message !== undefined ? error.message : error) })
+          })
+        return () => { controller.abort() }
+      }, [path, revision, sessionId])
+      React.useEffect(() => {
+        if (path === undefined || mode !== 'changes') return undefined
+        const controller = new AbortController()
+        setGit({ phase: 'loading' })
+        setShown(null)
+        const query = 'sessionId=' + encodeURIComponent(sessionId) + '&path=' + encodeURIComponent(path) + '&mode=changes'
+        fetchJson(GIT_ROUTE + '?' + query, { signal: controller.signal, headers: { accept: 'application/json' } })
+          .then(result => { if (!controller.signal.aborted) setGit({ phase: 'ready', data: result.data }) })
+          .catch(error => {
+            if (controller.signal.aborted || error.name === 'AbortError') return
+            setGit({ phase: 'failed', message: String(error.message !== undefined ? error.message : error) })
+          })
+        return () => { controller.abort() }
+      }, [path, mode, revision, sessionId])
+      React.useEffect(() => {
+        if (path === undefined || mode !== 'log') return undefined
+        const controller = new AbortController()
+        setHistory({ phase: 'loading' })
+        const query = 'sessionId=' + encodeURIComponent(sessionId) + '&path=' + encodeURIComponent(path) + '&mode=log'
+        fetchJson(GIT_ROUTE + '?' + query, { signal: controller.signal, headers: { accept: 'application/json' } })
+          .then(result => { if (!controller.signal.aborted) setHistory({ phase: 'ready', data: result.data }) })
+          .catch(error => {
+            if (controller.signal.aborted || error.name === 'AbortError') return
+            setHistory({ phase: 'failed', message: String(error.message !== undefined ? error.message : error) })
+          })
+        return () => { controller.abort() }
+      }, [path, mode, revision, sessionId])
+      const base = file.phase === 'ready' ? file.data : null
+      const dirty = base !== null && draft !== null && draft !== base.text
+      const save = () => {
+        if (base === null || draft === null || !dirty || status.kind === 'saving') return
+        setStatus({ kind: 'saving' })
+        fetchJson(FILE_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId, path, text: draft, eol: base.eol, bom: base.bom, mtimeMs: base.mtimeMs }),
+        })
+          .then(result => {
+            if (result.data.kind === 'saved') {
+              setFile({ phase: 'ready', data: { ...base, text: draft, mtimeMs: result.data.mtimeMs } })
+              setStatus({ kind: 'saved' })
+              return
+            }
+            setStatus({ kind: 'failed', data: result.data })
+          })
+          .catch(error => { setStatus({ kind: 'failed', data: { kind: 'error', message: String(error.message !== undefined ? error.message : error) } }) })
+      }
+      /** Quote the selection inside this tab, or the file path when nothing is selected. */
+      const quote = () => {
+        if (inputActions === undefined || path === undefined) return
+        const selected = (() => {
+          const root = bodyRef.current
+          const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
+          if (root === null || selection === null || selection.isCollapsed) return ''
+          const anchor = selection.anchorNode
+          if (anchor === null || !root.contains(anchor.nodeType === 3 ? anchor.parentNode : anchor)) return ''
+          return String(selection.toString()).trim()
+        })()
+        const head = 'File: ' + path
+        const text = selected === '' ? head : head + '\n\n' + selected
+        const summary = { label: fileNameOf(path), title: path, body: selected === '' ? path : selected.split('\n')[0] }
+        if (inputActions.insertQuote(text, summary)) setStatus({ kind: 'quoted' })
+      }
+      const loadCommit = rev => {
+        const controller = new AbortController()
+        setShown({ phase: 'loading', rev })
+        const query = 'sessionId=' + encodeURIComponent(sessionId) + '&path=' + encodeURIComponent(path) + '&mode=show&rev=' + encodeURIComponent(rev)
+        fetchJson(GIT_ROUTE + '?' + query, { signal: controller.signal, headers: { accept: 'application/json' } })
+          .then(result => setShown({ phase: 'ready', rev, data: result.data }))
+          .catch(error => setShown({ phase: 'failed', rev, message: String(error.message !== undefined ? error.message : error) }))
+      }
+      const viewer = (code, name, fallbackClass) => renderFactorySlot('code.viewer', {
+        code,
+        path: name,
+        onLoadFailure: () => undefined,
+      }, { fallback: h('pre', { className: fallbackClass }, code) })
+      const modeTabs = ['view', 'edit', 'changes', 'log'].map(key => h('button', {
+        key,
+        type: 'button',
+        className: 'dsh-cp-tab',
+        'data-active': mode === key ? 'true' : 'false',
+        onClick: () => { setMode(key) },
+      }, translate(key)))
+      const note = (() => {
+        if (path === undefined) return { text: translate('missing'), tone: 'warn' }
+        if (file.phase === 'loading') return { text: translate('loading'), tone: 'quiet' }
+        if (file.phase === 'problem') return { text: reasonOf(translate, file.data), tone: 'warn' }
+        if (file.phase === 'failed') return { text: translate('failed', { message: file.message }), tone: 'warn' }
+        if (status.kind === 'failed') return { text: reasonOf(translate, status.data), tone: 'warn' }
+        if (status.kind === 'saving') return { text: translate('saving'), tone: 'quiet' }
+        if (status.kind === 'saved') return { text: translate('saved'), tone: 'quiet' }
+        if (status.kind === 'quoted') return { text: translate('quoted'), tone: 'quiet' }
+        if (dirty) return { text: translate('dirty'), tone: 'warn' }
+        return null
+      })()
+      const content = () => {
+        if (path === undefined || file.phase === 'problem' || file.phase === 'failed') {
+          return h('div', { className: 'dsh-cp-note' }, note === null ? translate('loading') : note.text)
+        }
+        if (file.phase === 'loading' || draft === null) return h('div', { className: 'dsh-cp-note' }, translate('loading'))
+        if (mode === 'edit') {
+          return h('textarea', {
+            className: 'dsh-cp-input', value: draft, spellCheck: false, wrap: 'off', 'aria-label': translate('edit'),
+            onChange: event => { setDraft(event.target.value) },
+            onKeyDown: event => {
+              if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
+                event.preventDefault()
+                save()
+              }
+            },
+          })
+        }
+        if (mode === 'changes') {
+          if (git.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
+          if (git.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: git.message }))
+          if (git.data.kind === 'no-repo') return h('div', { className: 'dsh-cp-note' }, translate('noRepo'))
+          if (git.data.kind === 'clean') return h('div', { className: 'dsh-cp-note' }, translate('clean'))
+          if (git.data.diff === undefined) return h('div', { className: 'dsh-cp-note' }, reasonOf(translate, git.data))
+          return viewer(git.data.diff, fileNameOf(path) + '.diff', 'dsh-cp-pre')
+        }
+        if (mode === 'log') {
+          if (shown !== null) {
+            if (shown.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
+            if (shown.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: shown.message }))
+            if (shown.data.diff === undefined) return h('div', { className: 'dsh-cp-note' }, translate('clean'))
+            return h('div', { className: 'dsh-cp-list' }, viewer(shown.data.diff, shown.rev.slice(0, 8) + '.diff', 'dsh-cp-pre'))
+          }
+          if (history.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
+          if (history.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: history.message }))
+          if (history.data.kind === 'no-repo') return h('div', { className: 'dsh-cp-note' }, translate('noRepo'))
+          const commits = history.data.commits || []
+          if (commits.length === 0) return h('div', { className: 'dsh-cp-note' }, translate('noCommits'))
+          return h('div', { className: 'dsh-cp-list' }, commits.map(commit => h('button', {
+            key: commit.hash, type: 'button', className: 'dsh-cp-item dsh-cp-commit', onClick: () => { loadCommit(commit.hash) },
+          },
+          h('span', { className: 'dsh-cp-itemName' }, commit.subject === '' ? commit.hash.slice(0, 8) : commit.subject),
+          h('span', { className: 'dsh-cp-itemPath' }, commit.hash.slice(0, 8) + ' · ' + commit.date + ' · ' + commit.author))))
+        }
+        return viewer(draft, fileNameOf(path), 'dsh-cp-pre')
+      }
+      const shownHead = mode === 'changes' && git.phase === 'ready' && git.data.kind === 'modified'
+        ? h('span', { className: 'dsh-cp-meta' }, '+' + git.data.added + ' −' + git.data.deleted)
+        : null
+      return h(React.Fragment, null,
+        h('style', null, css),
+        h('div', { className: 'dsh-cp-body', ref: bodyRef },
+          h('div', { className: 'dsh-cp-head' },
+            h('span', { className: 'dsh-cp-name' }, path === undefined ? translate('title') : fileNameOf(path)),
+            shownHead,
+            note === null ? null : h('span', { className: 'dsh-cp-meta' + (note.tone === 'warn' ? ' dsh-cp-warn' : '') }, note.text),
+            shown !== null ? h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setShown(null) } }, translate('back')) : null,
+            h('span', { className: 'dsh-cp-spacer' }),
+            h('div', { className: 'dsh-cp-tabs' }, modeTabs),
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: quote, title: translate('quoteHint') }, translate('quote')),
+            h('button', { type: 'button', className: 'dsh-cp-button', disabled: !dirty || status.kind === 'saving', onClick: save }, translate('save')),
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setRevision(value => value + 1) } }, translate('reload'))),
+          h('div', { className: 'dsh-cp-content' }, content())))
+    }
+
+    /** Search tab body: file names or file contents, clicking a hit opens it in a file tab. */
+    function SearchBody(props) {
+      const { sessionId, t, openFile } = props
+      const translate = typeof t === 'function' ? t : key => key
+      const [query, setQuery] = React.useState('')
+      const [mode, setMode] = React.useState('name')
+      const [state, setState] = React.useState({ phase: 'idle' })
+      const run = () => {
+        const term = query.trim()
+        if (term === '') { setState({ phase: 'idle' }); return }
+        const controller = new AbortController()
+        setState({ phase: 'loading' })
+        const search = 'sessionId=' + encodeURIComponent(sessionId) + '&mode=' + mode + '&q=' + encodeURIComponent(term)
+        fetchJson(SEARCH_ROUTE + '?' + search, { signal: controller.signal, headers: { accept: 'application/json' } })
+          .then(result => setState({ phase: 'ready', data: result.data }))
+          .catch(error => setState({ phase: 'failed', message: String(error.message !== undefined ? error.message : error) }))
+      }
+      const list = () => {
+        if (state.phase === 'idle') return h('div', { className: 'dsh-cp-note' }, translate('empty'))
+        if (state.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('searching'))
+        if (state.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: state.message }))
+        const data = state.data
+        if (data.kind === 'no-session') return h('div', { className: 'dsh-cp-note' }, translate('noSession'))
+        if (data.kind === 'results' && (data.items || []).length === 0) return h('div', { className: 'dsh-cp-note' }, translate('noResults'))
+        const items = (data.items || []).map((item, index) => h('button', {
+          key: item.path + ':' + String(item.line === undefined ? '' : item.line) + ':' + index,
+          type: 'button',
+          className: 'dsh-cp-item',
+          onClick: () => { Promise.resolve(openFile(item.path)).catch(error => { console.warn('code-panel: open failed:', error) }) },
+        },
+        h('span', { className: 'dsh-cp-itemName' }, item.name),
+        item.line === undefined
+          ? h('span', { className: 'dsh-cp-itemPath' }, item.path)
+          : h('span', { className: 'dsh-cp-itemLine' }, item.line + ': ' + item.text),
+        item.line === undefined ? null : h('span', { className: 'dsh-cp-itemPath' }, item.path)))
+        return h('div', { className: 'dsh-cp-list' }, items)
+      }
+      const foot = state.phase === 'ready' && state.data.kind === 'results'
+        ? h('div', { className: 'dsh-cp-foot' }, state.data.truncated === true
+          ? translate('truncated', { scanned: state.data.scanned })
+          : translate('results', { count: (state.data.items || []).length }))
+        : null
+      return h(React.Fragment, null,
+        h('style', null, css),
+        h('div', { className: 'dsh-cp-body' },
+          h('div', { className: 'dsh-cp-query' },
+            h('input', {
+              className: 'dsh-cp-field',
+              value: query,
+              placeholder: translate('queryHint'),
+              'aria-label': translate('search'),
+              onChange: event => { setQuery(event.target.value) },
+              onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); run() } },
+            }),
+            h('div', { className: 'dsh-cp-tabs' },
+              h('button', { type: 'button', className: 'dsh-cp-tab', 'data-active': mode === 'name' ? 'true' : 'false', onClick: () => { setMode('name') } }, translate('byName')),
+              h('button', { type: 'button', className: 'dsh-cp-tab', 'data-active': mode === 'content' ? 'true' : 'false', onClick: () => { setMode('content') } }, translate('byContent'))),
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: run }, translate('search'))),
+          h('div', { className: 'dsh-cp-content' }, list()),
+          foot))
+    }
+
+    return {
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
+      apply(ctx) {
+        const t = ctx.locale.bind(NS)
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'code-panel: dictionaries')
+        /** Open the code tab of one file in the Session that owns the preview. */
+        const openFile = (sessionId, path) => {
+          if (ctx.sidebarRight.mounted.getSnapshot() === sessionId) {
+            ctx.sidebarRight.openContent(FILE_KIND, { path }, { key: path })
+            return
+          }
+          ctx.sidebarRight.openTabIn(sessionId, FILE_KIND, { params: { path } })
+        }
+        /** Open the search tab, reusing the single one this Session already has. */
+        const openSearch = sessionId => {
+          if (ctx.sidebarRight.mounted.getSnapshot() === sessionId) {
+            ctx.sidebarRight.openContent(SEARCH_KIND, {}, { key: SEARCH_KIND })
+            return
+          }
+          ctx.sidebarRight.openTabIn(sessionId, SEARCH_KIND)
+        }
+        /** Navigation parameters of one of our tabs, read through the tab domain. */
+        const pathOf = (sessionId, tabId) => {
+          const params = ctx.sidebarRight.tabDomain.occurrence(sessionId, { id: tabId }).navigation.getSnapshot().params
+          return params !== undefined && typeof params.path === 'string' ? params.path : undefined
+        }
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: ID,
+          kind: FILE_KIND,
+          multiple: true,
+          title: address => {
+            try {
+              const at = address.lastIndexOf('/')
+              const decoded = decodeURIComponent(at < 0 ? address : address.slice(at + 1))
+              return decoded.length < 120 && decoded.includes('.') ? decoded : t('title')
+            } catch (error) {
+              return t('title')
+            }
+          },
+        }), 'code-panel: file tab type')
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: ID + '/search',
+          kind: SEARCH_KIND,
+          multiple: false,
+          title: () => t('search'),
+        }), 'code-panel: search tab type')
+        ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
+          name: 'sidebar.right.tab.document.actions',
+          id: 'code-panel',
+          order: 79,
+          locale: NS,
+          inject: sessionId => ({ openFile: path => openFile(sessionId, path) }),
+        }, OpenButton))
+        ctx.slots.inject('sidebar.right.tab.files.actions', () => ctx.slots.register({
+          name: 'sidebar.right.tab.files.actions',
+          id: 'code-panel-search',
+          order: 79,
+          locale: NS,
+          inject: sessionId => ({ openSearch: () => openSearch(sessionId) }),
+        }, SearchButton))
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: ID,
+          locale: NS,
+          inject: sessionId => ({ pathOf: tabId => pathOf(sessionId, tabId) }),
+        }, FileBody))
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: ID + '/search',
+          locale: NS,
+          inject: sessionId => ({ openFile: path => openFile(sessionId, path) }),
+        }, SearchBody))
+      },
+    }
+  },
+})

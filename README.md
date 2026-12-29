@@ -1,13 +1,14 @@
 # DSH plugins
 
-四个给 DeepSeek Harness（DSH）桌面版用的小插件，都不需要构建。前两个是纯前端；`git-diff` 和 `file-edit` 各多一条 Host 侧路由（一个读 git，一个读写文件）。
+五个给 DeepSeek Harness（DSH）桌面版用的小插件，都不需要构建。前两个是纯前端；`git-diff` 和 `file-edit` 各多一条 Host 侧路由（一个读 git，一个读写文件）。
 
 | 目录 | 做什么 |
 | --- | --- |
 | [`quote-selection/`](quote-selection/README.md) | 在右侧文件预览里选中文字（或右击某一行），一键把这段文字连同文件路径作为**引用**插进对话框，不用复制粘贴。 |
 | [`terminal-window/`](terminal-window/README.md) | 在右侧栏的文件页 / 文件预览标题栏点「终端」，弹出一个**浮动的终端窗口**（用上次选过的 shell），可拖动、可改大小，也能停靠回侧栏。 |
-| [`git-diff/`](git-diff/README.md) | 在文件预览标题栏点「Git diff」，弹面板显示**这个文件所在仓库、相对 HEAD 的未提交改动**（上下排列的 +/- 统一 diff）。 |
-| [`file-edit/`](file-edit/README.md) | 在文件预览标题栏点「编辑」，同一格里打开**可编辑副本**，点保存或按 Ctrl+S 写回原文件（UTF-8、≤ 2 MB，写入前核对磁盘改动）。 |
+| [`code-panel/`](code-panel/README.md) | **一个文件一个标签页**：查看 / 编辑 / 未提交变更 / 提交记录 在同一处切换，可把选中内容或文件路径加入对话；「文件」页标题栏的「搜索」可按文件名或内容检索工作区。取代下面的 `git-diff` 与 `file-edit`。 |
+| [`git-diff/`](git-diff/README.md)（已由 code-panel 取代） | 在文件预览标题栏点「Git diff」，弹面板显示**这个文件所在仓库、相对 HEAD 的未提交改动**（上下排列的 +/- 统一 diff）。 |
+| [`file-edit/`](file-edit/README.md)（已由 code-panel 取代） | 在文件预览标题栏点「编辑」，同一格里打开**可编辑副本**，点保存或按 Ctrl+S 写回原文件（UTF-8、≤ 2 MB，写入前核对磁盘改动）。 |
 
 要求：DSH `0.4.0-rc.1` 及以上（各包 `engines.dsh` 已声明）。
 

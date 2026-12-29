@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Code panel",
+    "description": "Click Code in a file preview header to get one tab per file with view, edit, uncommitted changes and commit history, plus Add to chat; the Search button in the Files header searches file names or contents in the workspace."
+  }
+}

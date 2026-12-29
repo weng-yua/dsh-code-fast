@@ -1,0 +1,369 @@
+/**
+ * Host half of the code-panel bundle: file text read/write, git changes and history of one file,
+ * and a workspace search (file names and file contents) for the Session's local roots.
+ */
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+
+/** Routes served inside Connection's authentication fence. */
+const FILE_ROUTE = '/api/plugin-code-panel/file'
+const GIT_ROUTE = '/api/plugin-code-panel/git'
+const SEARCH_ROUTE = '/api/plugin-code-panel/search'
+/** Largest file the panel loads or edits. */
+const MAX_BYTES = 2 * 1024 * 1024
+/** Directories never descended into by the search. */
+const SKIP_DIRS = new Set(['node_modules', '.git', 'vendor', 'dist', 'build', '.venv', '__pycache__', '.idea', '.next', 'coverage'])
+/** Search budgets: they bound one request instead of letting a huge tree stall it. */
+const MAX_RESULTS = 200
+const MAX_FILES_SCANNED = 6000
+const MAX_FILE_BYTES = 512 * 1024
+const SEARCH_BUDGET_MS = 15_000
+/** Files read at once when searching contents. */
+const SCAN_CONCURRENCY = 16
+/** Extensions the content search reads; anything else is skipped as binary or irrelevant. */
+const TEXT_EXT = new Set(['.php', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.txt', '.css', '.scss', '.html', '.htm', '.sql', '.yml', '.yaml', '.sh', '.py', '.go', '.java', '.c', '.h', '.cpp', '.cs', '.rb', '.vue', '.twig', '.xml', '.ini', '.conf', '.less'])
+/** Output kept for one answer. */
+const MAX_DIFF_BYTES = 400_000
+const MAX_LOG = 50
+const GIT_TIMEOUT_MS = 8_000
+
+/** Required Host services: the route fence and the Session's authorized workspace roots. */
+export const inject = ['connection', 'workspaceFiles']
+
+/** Register the three routes. */
+export function apply(ctx) {
+  ctx.connection.fetch.register({
+    path: FILE_ROUTE,
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    fetch: request => request.method === 'POST' ? save(ctx, request) : read(ctx, request),
+  })
+  ctx.connection.fetch.register({
+    path: GIT_ROUTE,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: request => gitAnswer(ctx, request),
+  })
+  ctx.connection.fetch.register({
+    path: SEARCH_ROUTE,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: request => search(ctx, request),
+  })
+}
+
+/** Shared checks: an absolute path inside the Session's workspace that is not inside `.git`. */
+async function locate(ctx, request, sessionId, path, allowGit = false) {
+  if (typeof sessionId !== 'string' || typeof path !== 'string' || !isAbsolute(path)) {
+    return { error: json({ kind: 'error', message: 'sessionId and an absolute path are required' }, 400) }
+  }
+  const scope = await ctx.workspaceFiles.scopeOf(sessionId, request.signal)
+  if (scope === undefined) return { error: json({ kind: 'no-session' }, 404) }
+  const inside = scope.roots.some(root => root.host.kind === 'local' && contains(root.rootDir, path))
+  if (!inside) return { error: json({ kind: 'out-of-scope' }, 403) }
+  if (!allowGit && path.split(/[\\/]/u).includes('.git')) return { error: json({ kind: 'forbidden' }, 403) }
+  return { path }
+}
+
+/** GET returns the decoded text; POST writes it back. */
+async function read(ctx, request) {
+  const query = new URL(request.url).searchParams
+  const target = await locate(ctx, request, query.get('sessionId'), query.get('path'))
+  if (target.error !== undefined) return target.error
+  let info
+  try {
+    info = await stat(target.path)
+  } catch (error) {
+    return json({ kind: 'missing' }, 404)
+  }
+  if (!info.isFile()) return json({ kind: 'not-file' }, 400)
+  if (info.size > MAX_BYTES) return json({ kind: 'too-large', size: info.size }, 413)
+  let buffer
+  try {
+    buffer = await readFile(target.path)
+  } catch (error) {
+    return json({ kind: 'error', message: error.message ?? 'read failed' }, 500)
+  }
+  const decoded = decode(buffer)
+  if (decoded === undefined) return json({ kind: 'binary' }, 415)
+  return json({ kind: 'text', text: decoded.text, bom: decoded.bom, eol: eolOf(decoded.text), mtimeMs: info.mtimeMs })
+}
+
+/** Write one file back, refusing when it changed on disk since it was read. */
+async function save(ctx, request) {
+  let body
+  try {
+    body = await request.json()
+  } catch (error) {
+    return json({ kind: 'error', message: 'malformed body' }, 400)
+  }
+  const { sessionId, path, text, eol, bom, mtimeMs } = body ?? {}
+  if (typeof text !== 'string') return json({ kind: 'error', message: 'text is required' }, 400)
+  const target = await locate(ctx, request, sessionId, path)
+  if (target.error !== undefined) return target.error
+  let info
+  try {
+    info = await stat(target.path)
+  } catch (error) {
+    return json({ kind: 'missing' }, 404)
+  }
+  if (!info.isFile()) return json({ kind: 'not-file' }, 400)
+  if (Number(mtimeMs) !== info.mtimeMs) return json({ kind: 'stale', mtimeMs: info.mtimeMs }, 409)
+  const payload = eol === 'crlf' ? text.replace(/\r\n/gu, '\n').replace(/\n/gu, '\r\n') : text.replace(/\r\n/gu, '\n')
+  try {
+    await writeFile(target.path, (bom === true ? '\uFEFF' : '') + payload, 'utf8')
+  } catch (error) {
+    return json({ kind: 'error', message: error.message ?? 'write failed' }, 500)
+  }
+  const after = await stat(target.path)
+  return json({ kind: 'saved', mtimeMs: after.mtimeMs })
+}
+
+/** Git answers for one file: uncommitted changes, recent commits, or one commit's diff. */
+async function gitAnswer(ctx, request) {
+  const query = new URL(request.url).searchParams
+  const mode = query.get('mode') ?? 'changes'
+  const target = await locate(ctx, request, query.get('sessionId'), query.get('path'))
+  if (target.error !== undefined) return target.error
+  const repoRoot = findRepository(dirname(target.path))
+  if (repoRoot === undefined) return json({ kind: 'no-repo' })
+  const repoPath = relative(repoRoot, target.path).split(sep).join('/')
+  if (mode === 'log') return logged(repoRoot, repoPath)
+  if (mode === 'show') return shown(repoRoot, repoPath, query.get('rev') ?? '')
+  return changed(repoRoot, repoPath)
+}
+
+/** Uncommitted diff of one file against HEAD, untracked files shown as pure additions. */
+async function changed(repoRoot, repoPath) {
+  const tracked = await git(['ls-files', '--error-unmatch', '--', repoPath], repoRoot)
+  const untracked = tracked.stdout.trim() === ''
+  const diff = untracked
+    ? await git(['diff', '--no-color', '--no-index', '--', '/dev/null', repoPath], repoRoot)
+    : await diffAgainstHead(repoRoot, repoPath)
+  const text = diff.stdout
+  if (text.trim() === '') return json({ kind: 'clean', repoRoot, relPath: repoPath })
+  const counts = await countChanges(repoRoot, repoPath, untracked)
+  const truncated = text.length > MAX_DIFF_BYTES
+  return json({
+    kind: untracked ? 'untracked' : 'modified',
+    repoRoot,
+    relPath: repoPath,
+    diff: truncated ? text.slice(0, MAX_DIFF_BYTES) : text,
+    truncated,
+    added: counts.added,
+    deleted: counts.deleted,
+  })
+}
+
+/** Recent commits touching one file. */
+async function logged(repoRoot, repoPath) {
+  const log = await git(['log', '--no-color', '--date=short', '--format=%H%x09%ad%x09%an%x09%s', '-n', String(MAX_LOG), '--', repoPath], repoRoot)
+  const commits = log.stdout.split('\n').filter(Boolean).map((line) => {
+    const [hash, date, author, subject] = line.split('\t')
+    return { hash, date, author, subject }
+  })
+  return json({ kind: 'log', repoRoot, relPath: repoPath, commits })
+}
+
+/** One commit's diff for one file. */
+async function shown(repoRoot, repoPath, rev) {
+  if (!/^[0-9a-f]{7,40}$/iu.test(rev)) return json({ kind: 'error', message: 'invalid revision' }, 400)
+  const show = await git(['show', '--no-color', '--format=%H%n%ad%n%an%n%s', '--date=short', rev, '--', repoPath], repoRoot)
+  const text = show.stdout
+  if (text.trim() === '') return json({ kind: 'clean', repoRoot, relPath: repoPath })
+  const truncated = text.length > MAX_DIFF_BYTES
+  return json({ kind: 'commit', repoRoot, relPath: repoPath, rev, diff: truncated ? text.slice(0, MAX_DIFF_BYTES) : text, truncated })
+}
+
+/** Diff one tracked file against HEAD, falling back to the index when the repository has no commit. */
+async function diffAgainstHead(repoRoot, repoPath) {
+  const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD'], repoRoot)
+  if (head.failed) return git(['diff', '--no-color', '--no-ext-diff', '-U3', '--', repoPath], repoRoot)
+  return git(['diff', '--no-color', '--no-ext-diff', '-U3', 'HEAD', '--', repoPath], repoRoot)
+}
+
+/** Added and deleted line counts for the badge; unknown counts stay zero. */
+async function countChanges(repoRoot, repoPath, untracked) {
+  const stats = untracked
+    ? await git(['diff', '--no-color', '--no-index', '--numstat', '--', '/dev/null', repoPath], repoRoot)
+    : await git(['diff', '--numstat', 'HEAD', '--', repoPath], repoRoot)
+  const [added, deleted] = stats.stdout.trim().split(/\s+/u)
+  return { added: Number(added) || 0, deleted: Number(deleted) || 0 }
+}
+
+/** Search file names or file contents under the Session's local workspace roots. */
+async function search(ctx, request) {
+  const query = new URL(request.url).searchParams
+  const sessionId = query.get('sessionId')
+  const term = (query.get('q') ?? '').trim()
+  const mode = query.get('mode') === 'content' ? 'content' : 'name'
+  if (term === '') return json({ kind: 'empty' })
+  const scope = await ctx.workspaceFiles.scopeOf(sessionId, request.signal)
+  if (scope === undefined) return json({ kind: 'no-session' }, 404)
+  const roots = scope.roots.filter(root => root.host.kind === 'local').map(root => root.rootDir)
+  if (roots.length === 0) return json({ kind: 'no-roots' })
+  const needle = term.toLowerCase()
+  const items = []
+  const files = []
+  let scanned = 0
+  let truncated = false
+  const deadline = Date.now() + SEARCH_BUDGET_MS
+  const pending = roots.slice()
+  while (pending.length > 0 && !truncated) {
+    const dir = pending.shift()
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      continue
+    }
+    for (const entry of entries) {
+      if (Date.now() > deadline || scanned > MAX_FILES_SCANNED) {
+        truncated = true
+        break
+      }
+      if (entry.name.startsWith('.')) continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) pending.push(full)
+        continue
+      }
+      if (!entry.isFile()) continue
+      if (mode === 'name') {
+        scanned += 1
+        if (entry.name.toLowerCase().includes(needle)) {
+          items.push({ path: full, name: entry.name })
+          if (items.length >= MAX_RESULTS) {
+            truncated = true
+            break
+          }
+        }
+        continue
+      }
+      if (!isTextName(entry.name)) continue
+      scanned += 1
+      files.push(full)
+    }
+  }
+  if (mode === 'content') await scanContents(files, needle, deadline, items)
+  return json({ kind: 'results', mode, term, items, scanned, truncated })
+}
+
+/** Read the collected files a few at a time; the deadline and the result cap stop the loop. */
+async function scanContents(files, needle, deadline, items) {
+  let index = 0
+  let stop = false
+  const worker = async () => {
+    while (!stop) {
+      if (Date.now() > deadline || items.length >= MAX_RESULTS) {
+        stop = true
+        return
+      }
+      const at = index
+      index += 1
+      if (at >= files.length) return
+      for (const line of await contentHit(files[at], needle)) {
+        items.push({ path: files[at], name: basename(files[at]), line: line.number, text: line.text })
+        if (items.length >= MAX_RESULTS) {
+          stop = true
+          return
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: SCAN_CONCURRENCY }, worker))
+}
+
+/** Whether a file name carries one of the extensions the content search reads. */
+function isTextName(name) {
+  const at = name.lastIndexOf('.')
+  return at > 0 && TEXT_EXT.has(name.slice(at).toLowerCase())
+}
+
+/** Lines of one file that contain the needle, capped per file. */
+async function contentHit(path, needle) {
+  let info
+  try {
+    info = await stat(path)
+  } catch (error) {
+    return []
+  }
+  if (!info.isFile() || info.size > MAX_FILE_BYTES) return []
+  let buffer
+  try {
+    buffer = await readFile(path)
+  } catch (error) {
+    return []
+  }
+  if (buffer.includes(0)) return []
+  const decoded = decode(buffer)
+  if (decoded === undefined) return []
+  const lines = decoded.text.split(/\r?\n/u)
+  const hits = []
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].toLowerCase().includes(needle)) {
+      hits.push({ number: index + 1, text: lines[index].slice(0, 300) })
+      if (hits.length >= 5) break
+    }
+  }
+  return hits
+}
+
+/** Run one git command without a shell; a nonzero exit is a result, not a throw. */
+function git(args, cwd) {
+  return new Promise((resolve) => {
+    execFile('git', ['-c', 'core.quotepath=false', '-c', 'core.hooksPath=', ...args], {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+    }, (error, stdout, stderr) => {
+      resolve({ stdout: stdout ?? '', stderr: stderr ?? '', failed: error !== null && (stdout ?? '') === '' })
+    })
+  })
+}
+
+/** Nearest directory at or above `start` that holds a `.git` entry. */
+function findRepository(start) {
+  let current = start
+  for (;;) {
+    if (existsSync(current + sep + '.git')) return current
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+}
+
+/** Decode UTF-8, refusing binary content; the flag reports a byte-order mark. */
+function decode(buffer) {
+  const bom = buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF
+  const body = bom ? buffer.subarray(3) : buffer
+  if (body.includes(0)) return undefined
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(body), bom }
+  } catch (error) {
+    return undefined
+  }
+}
+
+/** Dominant line ending, so a save can write the file back the way it arrived. */
+function eolOf(text) {
+  const crlf = (text.match(/\r\n/gu) ?? []).length
+  const lf = (text.match(/\n/gu) ?? []).length - crlf
+  return crlf > lf ? 'crlf' : 'lf'
+}
+
+/** Whether `child` lives inside `root`, on normalized case-insensitive Windows paths. */
+function contains(root, child) {
+  const left = root.replace(/[\\/]+$/u, '').toLowerCase()
+  const right = child.replace(/[\\/]+$/u, '').toLowerCase()
+  return right === left || right.startsWith(left + sep) || right.startsWith(left + '/')
+}
+
+/** One JSON answer. */
+function json(value, status = 200) {
+  return Response.json(value, { status, headers: { 'cache-control': 'no-store' } })
+}
