@@ -86,6 +86,16 @@ window.__ModuleLoader__.load({
 .dsh-cp-content { display: flex; flex: 1; min-height: 0; overflow: auto; }
 .dsh-cp-note { display: flex; align-items: center; justify-content: center; width: 100%; padding: 24px; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-family); font-size: 13px; text-align: center; }
 .dsh-cp-pre { margin: 0; padding: 12px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre; }
+.dsh-cp-editor { display: flex; flex: 1; min-width: 0; min-height: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 18px; }
+.dsh-cp-gutter { flex: none; box-sizing: border-box; width: 48px; padding: 12px 8px 12px 0; overflow: hidden; color: var(--dsw-alias-label-tertiary); text-align: right; white-space: pre; user-select: none; }
+.dsh-cp-stack { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+.dsh-cp-layer { position: absolute; inset: 0; box-sizing: border-box; margin: 0; padding: 12px 14px; border: 0; font: inherit; white-space: pre; tab-size: 4; overflow: auto; }
+.dsh-cp-highlight { pointer-events: none; color: var(--dsw-alias-label-primary); }
+.dsh-cp-hl-k { color: #569cd6; }
+.dsh-cp-hl-s { color: #ce9178; }
+.dsh-cp-hl-c { color: #6a9955; }
+.dsh-cp-hl-n { color: #b5cea8; }
+.dsh-cp-over { background: transparent; color: transparent; caret-color: var(--dsw-alias-label-primary); resize: none; outline: none; }
 .dsh-cp-input { flex: 1; box-sizing: border-box; width: 100%; min-height: 0; margin: 0; padding: 12px 14px; border: 0; background: none; color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; tab-size: 4; resize: none; outline: none; }
 .dsh-cp-query { display: flex; flex: none; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
 .dsh-cp-field { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; outline: none; }
@@ -102,6 +112,47 @@ window.__ModuleLoader__.load({
     function fileNameOf(path) {
       const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
       return index < 0 ? path : path.slice(index + 1)
+    }
+
+    /** Keywords per language family for the lightweight highlighter. */
+    const KEYWORDS = {
+      php: 'abstract|and|array|as|break|callable|case|catch|class|clone|const|continue|declare|default|do|echo|else|elseif|empty|enddeclare|endfor|endforeach|endif|endswitch|endwhile|enum|extends|final|finally|fn|for|foreach|function|global|goto|if|implements|include|include_once|instanceof|insteadof|interface|isset|list|match|namespace|new|or|print|private|protected|public|readonly|require|require_once|return|static|switch|throw|trait|try|unset|use|var|while|xor|yield|true|false|null|int|string|bool|float|void|self|parent',
+      js: 'async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|finally|for|from|function|get|if|import|in|instanceof|let|new|of|return|set|static|super|switch|this|throw|try|typeof|var|void|while|with|yield|true|false|null|undefined|interface|type|enum|implements|public|private|protected|readonly',
+      py: 'and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield',
+      sql: 'select|from|where|insert|into|values|update|set|delete|create|table|alter|drop|index|join|left|right|inner|outer|on|group|by|order|having|limit|offset|union|all|as|and|or|not|null|is|in|exists|between|like|case|when|then|else|end|distinct|count|sum|avg|min|max|primary|key|foreign|references|default',
+      sh: 'if|then|else|elif|fi|for|while|do|done|case|esac|function|return|local|export|source|echo|exit|set|unset|read|shift|test|true|false',
+    }
+
+    /** Escape text so it can sit inside the highlight layer. */
+    function escapeHtml(text) {
+      return text.replace(/[&<>]/gu, character => character === '&' ? '&amp;' : character === '<' ? '&lt;' : '&gt;')
+    }
+
+    /** Small regex highlighter: comments, strings, numbers and keywords, enough to keep code legible. */
+    function highlight(text, language) {
+      const keywords = KEYWORDS[language] ?? KEYWORDS.js
+      const pattern = new RegExp('(\\/\\/[^\\n]*|#[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)|(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"|\x60(?:[^\x60\\\\]|\\\\.)*\x60)|\\b(\\d+(?:\\.\\d+)?)\\b|\\b(' + keywords + ')\\b', 'gu')
+      let html = ''
+      let last = 0
+      for (const match of text.matchAll(pattern)) {
+        html += escapeHtml(text.slice(last, match.index))
+        const kind = match[1] !== undefined ? 'c' : match[2] !== undefined ? 's' : match[3] !== undefined ? 'n' : 'k'
+        html += '<span class="dsh-cp-hl-' + kind + '">' + escapeHtml(match[0]) + '</span>'
+        last = match.index + match[0].length
+      }
+      return html + escapeHtml(text.slice(last))
+    }
+
+    /** Language family from a file name, for the highlighter. */
+    function languageOf(path) {
+      const at = path.lastIndexOf('.')
+      const extension = at < 0 ? '' : path.slice(at + 1).toLowerCase()
+      if (extension === 'php') return 'php'
+      if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'json', 'vue', 'go', 'java', 'cs', 'c', 'h', 'cpp'].includes(extension)) return 'js'
+      if (['py', 'rb'].includes(extension)) return 'py'
+      if (['sql'].includes(extension)) return 'sql'
+      if (['sh', 'ps1', 'bat', 'cmd'].includes(extension)) return 'sh'
+      return 'js'
     }
 
     /** One JSON answer from the Host, with the status code kept for the caller. */
@@ -165,7 +216,7 @@ window.__ModuleLoader__.load({
       const translate = typeof t === 'function' ? t : key => key
       const { tab } = useTabInfo()
       const path = pathOf(tab.id)
-      const [mode, setMode] = React.useState('view')
+      const [mode, setMode] = React.useState('editor')
       const [revision, setRevision] = React.useState(0)
       const [file, setFile] = React.useState({ phase: 'loading' })
       const [git, setGit] = React.useState({ phase: 'idle' })
@@ -174,6 +225,9 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(null)
       const [status, setStatus] = React.useState({ kind: 'idle' })
       const bodyRef = React.useRef(null)
+      const preRef = React.useRef(null)
+      const gutterRef = React.useRef(null)
+      const areaRef = React.useRef(null)
       React.useEffect(() => {
         if (path === undefined) return undefined
         const controller = new AbortController()
@@ -273,7 +327,7 @@ window.__ModuleLoader__.load({
         path: name,
         onLoadFailure: () => undefined,
       }, { fallback: h('pre', { className: fallbackClass }, code) })
-      const modeTabs = ['view', 'edit', 'changes', 'log'].map(key => h('button', {
+      const modeTabs = ['changes', 'log'].map(key => h('button', {
         key,
         type: 'button',
         className: 'dsh-cp-tab',
@@ -297,18 +351,6 @@ window.__ModuleLoader__.load({
           return h('div', { className: 'dsh-cp-note' }, note === null ? translate('loading') : note.text)
         }
         if (file.phase === 'loading' || draft === null) return h('div', { className: 'dsh-cp-note' }, translate('loading'))
-        if (mode === 'edit') {
-          return h('textarea', {
-            className: 'dsh-cp-input', value: draft, spellCheck: false, wrap: 'off', 'aria-label': translate('edit'),
-            onChange: event => { setDraft(event.target.value) },
-            onKeyDown: event => {
-              if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
-                event.preventDefault()
-                save()
-              }
-            },
-          })
-        }
         if (mode === 'changes') {
           if (git.phase === 'loading') return h('div', { className: 'dsh-cp-note' }, translate('loading'))
           if (git.phase === 'failed') return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: git.message }))
@@ -335,7 +377,39 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cp-itemName' }, commit.subject === '' ? commit.hash.slice(0, 8) : commit.subject),
           h('span', { className: 'dsh-cp-itemPath' }, commit.hash.slice(0, 8) + ' · ' + commit.date + ' · ' + commit.author))))
         }
-        return viewer(draft, fileNameOf(path), 'dsh-cp-pre')
+        const lineCount = draft.split('\n').length
+        return h('div', { className: 'dsh-cp-editor' },
+          h('div', { className: 'dsh-cp-gutter', ref: gutterRef },
+            Array.from({ length: lineCount }, (unused, index) => h('div', { key: index }, index + 1))),
+          h('div', { className: 'dsh-cp-stack' },
+            h('pre', {
+              className: 'dsh-cp-layer dsh-cp-highlight',
+              ref: preRef,
+              dangerouslySetInnerHTML: { __html: highlight(draft, languageOf(path)) },
+            }),
+            h('textarea', {
+              className: 'dsh-cp-layer dsh-cp-over',
+              ref: areaRef,
+              value: draft,
+              spellCheck: false,
+              wrap: 'off',
+              'aria-label': translate('edit'),
+              onChange: event => { setDraft(event.target.value) },
+              onKeyDown: event => {
+                if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
+                  event.preventDefault()
+                  save()
+                }
+              },
+              onScroll: event => {
+                const area = event.target
+                if (preRef.current !== null) {
+                  preRef.current.scrollTop = area.scrollTop
+                  preRef.current.scrollLeft = area.scrollLeft
+                }
+                if (gutterRef.current !== null) gutterRef.current.scrollTop = area.scrollTop
+              },
+            })))
       }
       const shownHead = mode === 'changes' && git.phase === 'ready' && git.data.kind === 'modified'
         ? h('span', { className: 'dsh-cp-meta' }, '+' + git.data.added + ' −' + git.data.deleted)
@@ -570,9 +644,10 @@ window.__ModuleLoader__.load({
           multiple: true,
           title: address => {
             try {
-              const at = Math.max(address.lastIndexOf('/'), address.lastIndexOf('\\'))
-              const decoded = decodeURIComponent(at < 0 ? address : address.slice(at + 1))
-              return decoded.length < 120 && decoded.includes('.') ? decoded : t('title')
+              const decoded = decodeURIComponent(address)
+              const at = Math.max(decoded.lastIndexOf('/'), decoded.lastIndexOf('\\'))
+              const name = at < 0 ? decoded : decoded.slice(at + 1)
+              return name.length < 120 && name.includes('.') ? name : t('title')
             } catch (error) {
               return t('title')
             }

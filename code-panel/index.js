@@ -2,7 +2,7 @@
  * Host half of the code-panel bundle: file text read/write, git changes and history of one file,
  * and a workspace search (file names and file contents) for the Session's local roots.
  */
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -248,6 +248,25 @@ async function listing(ctx, request) {
   return json({ kind: 'entries', root, path: target, entries: listing })
 }
 
+/** Locate ripgrep: PATH first, then the copy installed beside the DSH runtime. */
+function ripgrep() {
+  const candidates = [
+    join(process.resourcesPath ?? '', 'app.asar.unpacked', 'dsh', 'node_modules', '@vscode', 'ripgrep-win32-x64', 'bin', 'rg.exe'),
+    join(dirname(process.execPath), 'resources', 'app.asar.unpacked', 'dsh', 'node_modules', '@vscode', 'ripgrep-win32-x64', 'bin', 'rg.exe'),
+  ]
+  const found = candidates.find(candidate => existsSync(candidate))
+  if (found !== undefined) return found
+  try {
+    execFileSync('rg', ['--version'], { stdio: 'ignore', timeout: 3000 })
+    return 'rg'
+  } catch (error) {
+    return undefined
+  }
+}
+
+/** Workspace globs that keep dependency and build trees out of every search. */
+const SEARCH_GLOBS = ['!node_modules', '!.git', '!vendor', '!dist', '!build', '!.venv', '!__pycache__', '!coverage', '!.next']
+
 /** Search file names or file contents under the Session's local workspace roots. */
 async function search(ctx, request) {
   const query = new URL(request.url).searchParams
@@ -259,6 +278,71 @@ async function search(ctx, request) {
   if (scope === undefined) return json({ kind: 'no-session' }, 404)
   const roots = scope.roots.filter(root => root.host.kind === 'local').map(root => root.rootDir)
   if (roots.length === 0) return json({ kind: 'no-roots' })
+  const engine = ripgrep()
+  if (engine !== undefined) {
+    const found = mode === 'content' ? await grepContents(engine, term, roots) : await grepNames(engine, term, roots)
+    return json({ kind: 'results', mode, term, items: found.items, scanned: found.scanned, truncated: found.truncated })
+  }
+  return json({ kind: 'results', mode, term, ...(await scanFallback(term, mode, roots)) })
+}
+
+/** File names containing the term, through ripgrep's file walker. */
+function grepNames(engine, term, roots) {
+  const args = ['--files', '--hidden', ...SEARCH_GLOBS.flatMap(glob => ['--glob', glob]), ...roots]
+  return runRipgrep(engine, args).then((result) => {
+    const needle = term.toLowerCase()
+    const all = result.stdout.split(/\r?\n/u).filter(Boolean)
+    const items = all.filter(path => basename(path).toLowerCase().includes(needle)).slice(0, MAX_RESULTS)
+    return { items: items.map(path => ({ path, name: basename(path) })), scanned: all.length, truncated: items.length >= MAX_RESULTS || result.truncated }
+  })
+}
+
+/** Lines containing the term; ripgrep emits one JSON event per hit. */
+function grepContents(engine, term, roots) {
+  const args = [
+    '--json', '--line-number', '--no-heading', '--smart-case', '--max-count', '5',
+    '--max-filesize', '2M', '--hidden', ...SEARCH_GLOBS.flatMap(glob => ['--glob', glob]),
+    '-e', term, ...roots,
+  ]
+  return runRipgrep(engine, args).then((result) => {
+    const items = []
+    let scanned = 0
+    for (const line of result.stdout.split(/\r?\n/u)) {
+      if (line === '') continue
+      let event
+      try {
+        event = JSON.parse(line)
+      } catch (error) {
+        continue
+      }
+      if (event.type === 'begin') scanned += 1
+      if (event.type !== 'match') continue
+      const path = event.data && event.data.path ? event.data.path.text : undefined
+      if (typeof path !== 'string') continue
+      const text = event.data.lines && event.data.lines.text !== undefined ? String(event.data.lines.text).trimEnd() : ''
+      items.push({ path, name: basename(path), line: event.data.line_number, text: text.slice(0, 300) })
+      if (items.length >= MAX_RESULTS) break
+    }
+    return { items, scanned, truncated: items.length >= MAX_RESULTS || result.truncated }
+  })
+}
+
+/** Run one ripgrep command; a timeout is reported as a truncated answer. */
+function runRipgrep(engine, args) {
+  return new Promise((resolve) => {
+    execFile(engine, args, {
+      timeout: SEARCH_BUDGET_MS,
+      maxBuffer: 32 * 1024 * 1024,
+      windowsHide: true,
+      env: { ...process.env, RIPGREP_CONFIG_PATH: '' },
+    }, (error, stdout) => {
+      resolve({ stdout: stdout ?? '', truncated: error !== null && error.killed === true })
+    })
+  })
+}
+
+/** Dependency-free fallback when ripgrep is unavailable: walk, then scan a bounded set. */
+async function scanFallback(term, mode, roots) {
   const needle = term.toLowerCase()
   const items = []
   const files = []
@@ -303,7 +387,7 @@ async function search(ctx, request) {
     }
   }
   if (mode === 'content') await scanContents(files, needle, deadline, items)
-  return json({ kind: 'results', mode, term, items, scanned, truncated })
+  return { items, scanned, truncated }
 }
 
 /** Read the collected files a few at a time; the deadline and the result cap stop the loop. */
@@ -329,12 +413,6 @@ async function scanContents(files, needle, deadline, items) {
     }
   }
   await Promise.all(Array.from({ length: SCAN_CONCURRENCY }, worker))
-}
-
-/** Whether a file name carries one of the extensions the content search reads. */
-function isTextName(name) {
-  const at = name.lastIndexOf('.')
-  return at > 0 && TEXT_EXT.has(name.slice(at).toLowerCase())
 }
 
 /** Lines of one file that contain the needle, capped per file. */
@@ -364,6 +442,12 @@ async function contentHit(path, needle) {
     }
   }
   return hits
+}
+
+/** Whether a file name carries one of the extensions the content search reads. */
+function isTextName(name) {
+  const at = name.lastIndexOf('.')
+  return at > 0 && TEXT_EXT.has(name.slice(at).toLowerCase())
 }
 
 /** Run one git command without a shell; a nonzero exit is a result, not a throw. */
