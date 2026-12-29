@@ -8,6 +8,24 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    /** Diagnostics: report how far this bundle got, so a failed load can be read from disk. */
+    const report = text => {
+      try {
+        fetch('/api/plugin-code-panel/log', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ text }),
+        }).catch(() => undefined)
+      } catch (error) {
+        // diagnostics must never break the panel
+      }
+    }
+    report('factory: evaluated')
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('error', event => { report('window error: ' + String(event && event.message !== undefined ? event.message : event)) })
+      window.addEventListener('unhandledrejection', event => { report('unhandled rejection: ' + String(event && event.reason !== undefined ? event.reason : event)) })
+    }
+
     const NS = 'codePanel'
     const ID = '@local/dsh-code-panel'
     const FILE_KIND = 'code-file'
@@ -227,6 +245,7 @@ window.__ModuleLoader__.load({
       }
       /** Quote the selection inside this tab, or the file path when nothing is selected. */
       const quote = () => {
+        report('quote: inputActions=' + String(inputActions !== undefined) + ' path=' + String(path))
         if (inputActions === undefined || path === undefined) return
         const selected = (() => {
           const root = bodyRef.current
@@ -521,6 +540,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
       apply(ctx) {
+        report('apply: start')
         const t = ctx.locale.bind(NS)
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'code-panel: dictionaries')
         /** Open the code tab of one file in the Session that owns the preview. */
@@ -550,7 +570,7 @@ window.__ModuleLoader__.load({
           multiple: true,
           title: address => {
             try {
-              const at = address.lastIndexOf('/')
+              const at = Math.max(address.lastIndexOf('/'), address.lastIndexOf('\\'))
               const decoded = decodeURIComponent(at < 0 ? address : address.slice(at + 1))
               return decoded.length < 120 && decoded.includes('.') ? decoded : t('title')
             } catch (error) {
@@ -564,6 +584,7 @@ window.__ModuleLoader__.load({
           multiple: false,
           title: () => t('search'),
         }), 'code-panel: search tab type')
+        report('apply: files type')
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: ID + '/files',
           kind: 'files',
@@ -577,13 +598,14 @@ window.__ModuleLoader__.load({
             description: () => t('filesGuide'),
           }],
         }), 'code-panel: files tab type')
+        report('apply: files body')
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: ID + '/files',
           locale: NS,
-          children: { 'sidebar.right.tab.files.actions': { kind: 'list', scope: 'session' } },
           inject: sessionId => ({ openFile: path => openFile(sessionId, path) }),
         }, FilePanel))
+        report('apply: document actions')
         ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
           name: 'sidebar.right.tab.document.actions',
           id: 'code-panel',
@@ -591,6 +613,7 @@ window.__ModuleLoader__.load({
           locale: NS,
           inject: sessionId => ({ openFile: path => openFile(sessionId, path) }),
         }, OpenButton))
+        report('apply: files actions')
         ctx.slots.inject('sidebar.right.tab.files.actions', () => ctx.slots.register({
           name: 'sidebar.right.tab.files.actions',
           id: 'code-panel-search',
@@ -610,6 +633,7 @@ window.__ModuleLoader__.load({
           locale: NS,
           inject: sessionId => ({ openFile: path => openFile(sessionId, path) }),
         }, SearchBody))
+        report('apply: done')
       },
     }
   },

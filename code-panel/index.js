@@ -4,7 +4,8 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 /** Routes served inside Connection's authentication fence. */
@@ -12,6 +13,8 @@ const FILE_ROUTE = '/api/plugin-code-panel/file'
 const GIT_ROUTE = '/api/plugin-code-panel/git'
 const SEARCH_ROUTE = '/api/plugin-code-panel/search'
 const LIST_ROUTE = '/api/plugin-code-panel/list'
+/** Diagnostics sink: the client reports how far its registrations got. */
+const LOG_ROUTE = '/api/plugin-code-panel/log'
 /** Entries kept for one directory listing. */
 const MAX_ENTRIES = 2000
 /** Largest file the panel loads or edits. */
@@ -60,6 +63,12 @@ export function apply(ctx) {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: request => listing(ctx, request),
+  })
+  ctx.connection.fetch.register({
+    path: LOG_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: request => record(request),
   })
 }
 
@@ -200,6 +209,17 @@ async function countChanges(repoRoot, repoPath, untracked) {
     : await git(['diff', '--numstat', 'HEAD', '--', repoPath], repoRoot)
   const [added, deleted] = stats.stdout.trim().split(/\s+/u)
   return { added: Number(added) || 0, deleted: Number(deleted) || 0 }
+}
+
+/** Append one client diagnostic line so a failed registration can be read from disk. */
+async function record(request) {
+  try {
+    const body = await request.json()
+    await appendFile(tmpdir() + sep + 'code-panel.log', new Date().toISOString() + ' ' + String(body.text).slice(0, 4000) + '\n', 'utf8')
+  } catch (error) {
+    return json({ kind: 'error' }, 500)
+  }
+  return json({ kind: 'ok' })
 }
 
 /** One directory of the workspace, for the lazy tree: directories first, then names. */
