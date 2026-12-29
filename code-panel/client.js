@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({
     const GIT_ROUTE = '/api/plugin-code-panel/git'
     const SEARCH_ROUTE = '/api/plugin-code-panel/search'
     const LIST_ROUTE = '/api/plugin-code-panel/list'
+    const FS_ROUTE = '/api/plugin-code-panel/fs'
 
     const zh = {
       open: '代码', openHint: '在侧栏用代码面板打开这个文件', search: '搜索', searchHint: '在侧栏搜索文件名或内容',
@@ -49,6 +50,9 @@ window.__ModuleLoader__.load({
       noResults: '没有找到结果', truncated: '只显示前 200 条，共扫描 {scanned} 个文件', empty: '先输入关键字',
       results: '{count} 条结果',
       filesTitle: '工作区文件', filesGuide: '浏览工作区文件，可按文件名或内容搜索',
+      copyPath: '复制路径', copyRelative: '复制相对路径', reveal: '在资源管理器中打开',
+      rename: '重命名', delete: '删除', newFile: '新建文件', newDir: '新建文件夹',
+      confirm: '确定', cancel: '取消', exists: '同名文件或文件夹已存在', 'invalid-name': '名称不能包含 \\ / : * ? " < > |',
     }
     const en = {
       open: 'Code', openHint: 'Open this file in the Sidebar code panel', search: 'Search', searchHint: 'Search file names or contents in the Sidebar',
@@ -64,6 +68,9 @@ window.__ModuleLoader__.load({
       noResults: 'No results', truncated: 'Showing the first 200 of {scanned} scanned files', empty: 'Type a keyword first',
       results: '{count} results',
       filesTitle: 'Workspace files', filesGuide: 'Browse the workspace and search file names or contents',
+      copyPath: 'Copy path', copyRelative: 'Copy relative path', reveal: 'Reveal in Explorer',
+      rename: 'Rename', delete: 'Delete', newFile: 'New file', newDir: 'New folder',
+      confirm: 'OK', cancel: 'Cancel', exists: 'A file or folder with that name already exists', 'invalid-name': 'Names cannot contain \\ / : * ? " < > |',
     }
 
     const css = `
@@ -100,6 +107,13 @@ window.__ModuleLoader__.load({
 .dsh-cp-query { display: flex; flex: none; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
 .dsh-cp-field { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; outline: none; }
 .dsh-cp-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+.dsh-cp-menu { position: fixed; z-index: 60; min-width: 168px; padding: 4px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-elevated, #fff); box-shadow: 0 6px 20px rgba(0,0,0,0.16); }
+.dsh-cp-menuItem { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; text-align: left; cursor: pointer; }
+.dsh-cp-menuItem:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-cp-mask { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.18); }
+.dsh-cp-dialog { display: flex; flex-direction: column; gap: 10px; width: 300px; padding: 14px; border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-elevated, #fff); box-shadow: 0 12px 32px rgba(0,0,0,0.2); }
+.dsh-cp-dialogTitle { font-family: var(--dsw-font-family); font-size: 13px; color: var(--dsw-alias-label-primary); }
+.dsh-cp-dialogRow { display: flex; justify-content: flex-end; gap: 8px; }
 .dsh-cp-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border: 0; border-bottom: 0.5px solid var(--dsw-alias-border-l3); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; text-align: left; cursor: pointer; }
 .dsh-cp-item:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dsh-cp-itemName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -176,6 +190,93 @@ window.__ModuleLoader__.load({
       return translate('failed', { message: String(data.message !== undefined ? data.message : data.kind) })
     }
 
+    /** Workspace root seen by the newest listing, used for relative paths. */
+    let knownRoot = undefined
+
+    /** Write one string to the clipboard, ignoring an unavailable API. */
+    function copyText(text) {
+      try {
+        if (navigator.clipboard !== undefined) {
+          navigator.clipboard.writeText(text).catch(() => undefined)
+          return
+        }
+      } catch (error) {
+        // fall back to the legacy path
+      }
+      const area = document.createElement('textarea')
+      area.value = text
+      document.body.appendChild(area)
+      area.select()
+      try {
+        document.execCommand('copy')
+      } catch (error) {
+        // nothing else to try
+      }
+      document.body.removeChild(area)
+    }
+
+    /** Path relative to the workspace root, with forward slashes. */
+    function relativeOf(path) {
+      if (knownRoot === undefined) return path
+      const root = knownRoot.replace(/[\\/]+$/u, '')
+      if (path.toLowerCase().startsWith(root.toLowerCase() + '\\')) return path.slice(root.length + 1).replace(/\\/gu, '/')
+      return path
+    }
+
+    /** Floating menu drawn at the pointer. */
+    function ContextMenu(props) {
+      const { items, x, y, onClose } = props
+      React.useEffect(() => {
+        const close = () => { onClose() }
+        window.addEventListener('pointerdown', close)
+        window.addEventListener('blur', close)
+        return () => {
+          window.removeEventListener('pointerdown', close)
+          window.removeEventListener('blur', close)
+        }
+      }, [onClose])
+      return h('div', {
+        className: 'dsh-cp-menu',
+        style: { left: x, top: y },
+        onPointerDown: event => { event.stopPropagation() },
+        onContextMenu: event => { event.preventDefault() },
+      }, items.map(item => h('button', {
+        key: item.key,
+        type: 'button',
+        className: 'dsh-cp-menuItem',
+        onClick: () => { onClose(); item.run() },
+      }, item.label)))
+    }
+
+    /** One-field dialog used by create and rename. */
+    function NameDialog(props) {
+      const { title, initial, onDone, onCancel, t } = props
+      const translate = typeof t === 'function' ? t : key => key
+      const [value, setValue] = React.useState(initial === undefined ? '' : initial)
+      return h('div', { className: 'dsh-cp-mask', onContextMenu: event => { event.preventDefault() } },
+        h('div', { className: 'dsh-cp-dialog' },
+          h('div', { className: 'dsh-cp-dialogTitle' }, title),
+          h('input', {
+            className: 'dsh-cp-field',
+            value,
+            autoFocus: true,
+            onChange: event => { setValue(event.target.value) },
+            onKeyDown: event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                onDone(value)
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                onCancel()
+              }
+            },
+          }),
+          h('div', { className: 'dsh-cp-dialogRow' },
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: onCancel }, translate('cancel')),
+            h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { onDone(value) } }, translate('confirm')))))
+    }
+
     /** Preview-header action: open this file in the code panel tab. */
     function OpenButton(props) {
       const { t, openFile } = props
@@ -224,6 +325,7 @@ window.__ModuleLoader__.load({
       const [shown, setShown] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
       const [status, setStatus] = React.useState({ kind: 'idle' })
+      const [menu, setMenu] = React.useState(null)
       React.useEffect(() => { report('file tab props: ' + Object.keys(props).sort().join(',')) }, [])
       const bodyRef = React.useRef(null)
       const preRef = React.useRef(null)
@@ -302,6 +404,18 @@ window.__ModuleLoader__.load({
       const quote = () => {
         report('quote: inputActions=' + String(inputActions !== undefined) + ' path=' + String(path))
         if (inputActions === undefined || path === undefined) return
+        const area = areaRef.current
+        if (area !== null && area.selectionStart !== area.selectionEnd) {
+          const inside = draft.slice(area.selectionStart, area.selectionEnd).trim()
+          if (inside !== '') {
+            const head = 'File: ' + path
+            const summary = { label: fileNameOf(path), title: path, body: inside.split('\n')[0] }
+            const accepted = inputActions.insertQuote(head + '\n\n' + inside, summary)
+            report('quote: accepted=' + String(accepted) + ' chars=' + inside.length)
+            if (accepted) setStatus({ kind: 'quoted' })
+            return
+          }
+        }
         const selected = (() => {
           const root = bodyRef.current
           const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
@@ -421,6 +535,22 @@ window.__ModuleLoader__.load({
               wrap: 'off',
               'aria-label': translate('edit'),
               onChange: event => { setDraft(event.target.value) },
+              onContextMenu: event => {
+                event.preventDefault()
+                const area = event.target
+                const picked = area.selectionStart === area.selectionEnd ? '' : draft.slice(area.selectionStart, area.selectionEnd)
+                const items = []
+                if (inputActions !== undefined) {
+                  items.push({
+                    key: 'quote',
+                    label: picked === '' ? translate('quote') : translate('quote') + ' (' + picked.split('\n').length + ' 行)',
+                    run: () => { quote() },
+                  })
+                }
+                items.push({ key: 'copyPath', label: translate('copyPath'), run: () => { copyText(path) } })
+                items.push({ key: 'copyRelative', label: translate('copyRelative'), run: () => { copyText(relativeOf(path)) } })
+                setMenu({ x: event.clientX, y: event.clientY, items })
+              },
               onKeyDown: event => {
                 if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
                   event.preventDefault()
@@ -460,7 +590,8 @@ window.__ModuleLoader__.load({
               report('render failed: ' + String(error && error.stack !== undefined ? error.stack : error))
               return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: String(error && error.message !== undefined ? error.message : error) }))
             }
-          })())))
+          })()),
+          menu === null ? null : h(ContextMenu, { items: menu.items, x: menu.x, y: menu.y, onClose: () => { setMenu(null) } })))
     }
 
     /** Search tab body: file names or file contents, clicking a hit opens it in a file tab. */
@@ -527,7 +658,7 @@ window.__ModuleLoader__.load({
 
     /** Files page body: a lazy workspace tree with a name/content search on top. */
     function FilePanel(props) {
-      const { sessionId, t, openFile } = props
+      const { sessionId, t, openFile, inputActions } = props
       const translate = typeof t === 'function' ? t : key => key
       const [levels, setLevels] = React.useState({})
       const [opened, setOpened] = React.useState({})
@@ -535,6 +666,75 @@ window.__ModuleLoader__.load({
       const [mode, setMode] = React.useState('name')
       const [results, setResults] = React.useState(undefined)
       const [note, setNote] = React.useState(undefined)
+      const [menu, setMenu] = React.useState(null)
+      const [dialog, setDialog] = React.useState(null)
+
+      /** Ask the Host to change the file system, then refresh the folder that shows the result. */
+      const change = (payload, refreshDir) => {
+        fetchJson(FS_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId, ...payload }),
+        })
+          .then(result => {
+            if (result.data.kind !== 'ok') {
+              setNote(reasonOf(translate, result.data))
+              return
+            }
+            setNote(undefined)
+            if (refreshDir !== undefined) loadDir(refreshDir)
+          })
+          .catch(error => setNote(String(error.message === undefined ? error : error.message)))
+      }
+
+      /** Parent folder of one path. */
+      const parentOf = path => {
+        const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+        return at <= 0 ? path : path.slice(0, at)
+      }
+
+      /** Quote one file (or a folder) into the composer from the tree. */
+      const quotePath = path => {
+        if (inputActions === undefined) return
+        inputActions.insertQuote('File: ' + path, { label: fileNameOf(path), title: path, body: path })
+      }
+
+      /** Menu of one tree row. */
+      const openEntryMenu = (event, entry) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const items = []
+        if (inputActions !== undefined) items.push({ key: 'quote', label: translate('quote'), run: () => { quotePath(entry.path) } })
+        items.push({ key: 'copyAbs', label: translate('copyPath'), run: () => { copyText(entry.path) } })
+        items.push({ key: 'copyRel', label: translate('copyRelative'), run: () => { copyText(relativeOf(entry.path)) } })
+        items.push({ key: 'reveal', label: translate('reveal'), run: () => { change({ op: 'reveal', path: entry.path }) } })
+        items.push({ key: 'rename', label: translate('rename'), run: () => { setDialog({ mode: 'rename', path: entry.path, title: translate('rename'), initial: entry.name }) } })
+        items.push({ key: 'delete', label: translate('delete'), run: () => { change({ op: 'delete', path: entry.path }, parentOf(entry.path)) } })
+        setMenu({ x: event.clientX, y: event.clientY, items })
+      }
+
+      /** Menu of the empty area under the tree. */
+      const openBlankMenu = (event, dir) => {
+        event.preventDefault()
+        setMenu({
+          x: event.clientX,
+          y: event.clientY,
+          items: [
+            { key: 'newFile', label: translate('newFile'), run: () => { setDialog({ mode: 'create-file', path: dir, title: translate('newFile') }) } },
+            { key: 'newDir', label: translate('newDir'), run: () => { setDialog({ mode: 'create-dir', path: dir, title: translate('newDir') }) } },
+            { key: 'refresh', label: translate('reload'), run: () => { loadDir(dir) } },
+          ],
+        })
+      }
+
+      /** Run the name dialog's result. */
+      const submitDialog = value => {
+        if (dialog === null) return
+        if (dialog.mode === 'rename') change({ op: 'rename', path: dialog.path, name: value }, parentOf(dialog.path))
+        if (dialog.mode === 'create-file') change({ op: 'create', kind: 'file', path: dialog.path, name: value }, dialog.path)
+        if (dialog.mode === 'create-dir') change({ op: 'create', kind: 'dir', path: dialog.path, name: value }, dialog.path)
+        setDialog(null)
+      }
       const loadDir = path => {
         const key = path === undefined ? '' : path
         const url = LIST_ROUTE + '?sessionId=' + encodeURIComponent(sessionId) + (path === undefined ? '' : '&path=' + encodeURIComponent(path))
@@ -547,6 +747,7 @@ window.__ModuleLoader__.load({
               return
             }
             setNote(undefined)
+            if (path === undefined) knownRoot = result.data.root
             setLevels(state => ({ ...state, [key]: { phase: 'ready', entries: result.data.entries } }))
           })
           .catch(error => {
@@ -590,6 +791,7 @@ window.__ModuleLoader__.load({
               style: { paddingLeft: 8 + depth * 14 },
               title: entry.path,
               onClick: () => { toggle(entry) },
+              onContextMenu: event => { openEntryMenu(event, entry) },
             }, h('span', { className: 'dsh-cp-itemName' }, (entry.dir ? (isOpen ? '▾ ' : '▸ ') : '') + entry.name)))
             if (entry.dir && isOpen) walk(entry.path, depth + 1)
           }
@@ -617,6 +819,9 @@ window.__ModuleLoader__.load({
           : h('span', { className: 'dsh-cp-itemLine' }, item.line + ': ' + item.text)))
       }
       const searching = query.trim() !== ''
+      const rootOfLevel = levels[''] !== undefined && levels[''].entries !== undefined && levels[''].entries.length > 0
+        ? parentOf(levels[''].entries[0].path)
+        : (knownRoot === undefined ? '' : knownRoot)
       return h(React.Fragment, null,
         h('style', null, css),
         h('div', { className: 'dsh-cp-body' },
@@ -641,7 +846,21 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'dsh-cp-button', onClick: run }, translate('search')),
             h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setLevels({}); loadDir(undefined) }, title: translate('reload') }, translate('reload')),
             typeof props.renderSlot === 'function' ? props.renderSlot('sidebar.right.tab.files.actions') : null),
-          h('div', { className: 'dsh-cp-content' }, h('div', { className: 'dsh-cp-list' }, searching ? resultRows() : treeRows()))))
+          h('div', {
+            className: 'dsh-cp-content',
+            onContextMenu: event => { openBlankMenu(event, levels[''] === undefined ? undefined : rootOfLevel) },
+          }, h('div', {
+            className: 'dsh-cp-list',
+            onContextMenu: event => { openBlankMenu(event, rootOfLevel) },
+          }, searching ? resultRows() : treeRows())),
+          menu === null ? null : h(ContextMenu, { items: menu.items, x: menu.x, y: menu.y, onClose: () => { setMenu(null) } }),
+          dialog === null ? null : h(NameDialog, {
+            title: dialog.title,
+            initial: dialog.initial,
+            t,
+            onCancel: () => { setDialog(null) },
+            onDone: submitDialog,
+          })))
     }
 
     return {

@@ -4,7 +4,7 @@
  */
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 
@@ -63,6 +63,12 @@ export function apply(ctx) {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: request => listing(ctx, request),
+  })
+  ctx.connection.fetch.register({
+    path: FS_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: request => fileOperation(ctx, request),
   })
   ctx.connection.fetch.register({
     path: LOG_ROUTE,
@@ -209,6 +215,68 @@ async function countChanges(repoRoot, repoPath, untracked) {
     : await git(['diff', '--numstat', 'HEAD', '--', repoPath], repoRoot)
   const [added, deleted] = stats.stdout.trim().split(/\s+/u)
   return { added: Number(added) || 0, deleted: Number(deleted) || 0 }
+}
+
+/** File-system operations the tree menu offers, all scoped to the Session workspace. */
+const FS_ROUTE = '/api/plugin-code-panel/fs'
+
+/** Create, rename, delete or reveal one path; every operation re-checks the workspace scope. */
+async function fileOperation(ctx, request) {
+  let body
+  try {
+    body = await request.json()
+  } catch (error) {
+    return json({ kind: 'error', message: 'malformed body' }, 400)
+  }
+  const { sessionId, op, path: target, name, kind } = body ?? {}
+  const located = await locate(ctx, request, sessionId, target)
+  if (located.error !== undefined) return located.error
+  if (op === 'reveal') {
+    try {
+      execFile('explorer.exe', ['/select,' + located.path], { windowsHide: true }, () => undefined)
+    } catch (error) {
+      return json({ kind: 'error', message: String(error.message ?? error) }, 500)
+    }
+    return json({ kind: 'ok' })
+  }
+  if (op === 'create') {
+    if (!isPlainName(name)) return json({ kind: 'invalid-name' }, 400)
+    const created = join(located.path, name)
+    try {
+      if (kind === 'dir') await mkdir(created)
+      else await writeFile(created, '', { flag: 'wx' })
+    } catch (error) {
+      if (error.code === 'EEXIST') return json({ kind: 'exists' }, 409)
+      return json({ kind: 'error', message: String(error.message ?? error) }, 500)
+    }
+    return json({ kind: 'ok', path: created })
+  }
+  if (op === 'rename') {
+    if (!isPlainName(name)) return json({ kind: 'invalid-name' }, 400)
+    const renamed = join(dirname(located.path), name)
+    if (renamed === located.path) return json({ kind: 'ok', path: renamed })
+    try {
+      await rename(located.path, renamed)
+    } catch (error) {
+      if (error.code === 'EEXIST') return json({ kind: 'exists' }, 409)
+      return json({ kind: 'error', message: String(error.message ?? error) }, 500)
+    }
+    return json({ kind: 'ok', path: renamed })
+  }
+  if (op === 'delete') {
+    try {
+      await rm(located.path, { recursive: true, force: true })
+    } catch (error) {
+      return json({ kind: 'error', message: String(error.message ?? error) }, 500)
+    }
+    return json({ kind: 'ok' })
+  }
+  return json({ kind: 'error', message: 'unknown op' }, 400)
+}
+
+/** A single path segment: no separators, no traversal, not empty. */
+function isPlainName(name) {
+  return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[\\/:*?"<>|]/u.test(name)
 }
 
 /** Append one client diagnostic line so a failed registration can be read from disk. */
