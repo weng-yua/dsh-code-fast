@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Edit file",
+    "description": "Click Edit in the file preview header to open an editable copy in the same Sidebar pane; press Ctrl+S or Save to write it back. UTF-8 text up to 2 MB only; a file changed on disk before saving is not overwritten."
+  }
+}

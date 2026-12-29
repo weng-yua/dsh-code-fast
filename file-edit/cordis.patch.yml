@@ -1,0 +1,3 @@
+- insert:
+    - id: file-edit
+      name: '@local/dsh-file-edit'

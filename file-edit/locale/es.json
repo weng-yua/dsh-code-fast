@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Editar archivo",
+    "description": "Al pulsar Editar en la cabecera de la vista previa se abre una copia editable en el mismo panel; con Ctrl+S o Guardar se escribe en el archivo original. Solo texto UTF-8 de hasta 2 MB; no se sobrescribe un archivo modificado por fuera."
+  }
+}

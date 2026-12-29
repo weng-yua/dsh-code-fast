@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Modifier le fichier",
+    "description": "Le bouton Modifier dans l’en-tête de l’aperçu ouvre une copie modifiable dans le même volet ; Ctrl+S ou Enregistrer réécrit le fichier d’origine. Texte UTF-8 de 2 Mo maximum ; un fichier modifié entre-temps n’est pas écrasé."
+  }
+}

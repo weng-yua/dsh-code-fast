@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Datei bearbeiten",
+    "description": "Über Bearbeiten in der Kopfzeile der Dateivorschau öffnet sich eine bearbeitbare Kopie im selben Seitenleistenbereich; mit Strg+S oder Speichern wird sie zurückgeschrieben. Nur UTF-8-Text bis 2 MB; extern geänderte Dateien werden nicht überschrieben."
+  }
+}
