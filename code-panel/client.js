@@ -224,6 +224,7 @@ window.__ModuleLoader__.load({
       const [shown, setShown] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
       const [status, setStatus] = React.useState({ kind: 'idle' })
+      React.useEffect(() => { report('file tab props: ' + Object.keys(props).sort().join(',')) }, [])
       const bodyRef = React.useRef(null)
       const preRef = React.useRef(null)
       const gutterRef = React.useRef(null)
@@ -312,7 +313,9 @@ window.__ModuleLoader__.load({
         const head = 'File: ' + path
         const text = selected === '' ? head : head + '\n\n' + selected
         const summary = { label: fileNameOf(path), title: path, body: selected === '' ? path : selected.split('\n')[0] }
-        if (inputActions.insertQuote(text, summary)) setStatus({ kind: 'quoted' })
+        const accepted = inputActions.insertQuote(text, summary)
+        report('quote: accepted=' + String(accepted) + ' chars=' + text.length)
+        if (accepted) setStatus({ kind: 'quoted' })
       }
       const loadCommit = rev => {
         const controller = new AbortController()
