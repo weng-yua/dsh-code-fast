@@ -7,12 +7,16 @@ import { existsSync } from 'node:fs'
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 
 /** Routes served inside Connection's authentication fence. */
 const FILE_ROUTE = '/api/plugin-code-panel/file'
 const GIT_ROUTE = '/api/plugin-code-panel/git'
 const SEARCH_ROUTE = '/api/plugin-code-panel/search'
 const LIST_ROUTE = '/api/plugin-code-panel/list'
+const PTY_ROUTE = '/api/plugin-code-panel/pty'
+const VENDOR_ROUTE = '/api/plugin-code-panel/vendor/'
 /** Diagnostics sink: the client reports how far its registrations got. */
 const LOG_ROUTE = '/api/plugin-code-panel/log'
 /** Entries kept for one directory listing. */
@@ -65,11 +69,29 @@ export function apply(ctx) {
     fetch: request => listing(ctx, request),
   })
   ctx.connection.fetch.register({
-    path: SHELL_ROUTE,
-    methods: ['POST'],
+    path: PTY_ROUTE,
+    methods: ['GET', 'POST'],
     requestBody: 'buffered',
-    fetch: request => runShell(ctx, request),
+    fetch: request => ptyAnswer(ctx, request),
   })
+  for (const name of ['xterm.js', 'xterm.css', 'addon-fit.js']) {
+    ctx.connection.fetch.register({
+      path: VENDOR_ROUTE + name,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: request => vendorFile(request),
+    })
+  }
+  ctx.effect(() => () => {
+    for (const term of terminals.values()) {
+      try {
+        term.proc.kill()
+      } catch (error) {
+        // the process is already gone
+      }
+    }
+    terminals.clear()
+  }, 'code-panel: terminal cleanup')
   ctx.connection.fetch.register({
     path: FS_ROUTE,
     methods: ['POST'],
@@ -285,45 +307,146 @@ function isPlainName(name) {
   return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[\\/:*?"<>|]/u.test(name)
 }
 
-/** Runs one command in the Session workspace and returns its combined output. */
-const SHELL_ROUTE = '/api/plugin-code-panel/shell'
-/** One command may run this long before it is stopped. */
-const SHELL_TIMEOUT_MS = 120_000
-/** Output kept per command; the rest is reported as truncated. */
-const SHELL_MAX_BYTES = 200_000
+/** Real PTY terminals kept by this Host plugin, keyed by their random id. */
+const terminals = new Map()
+/** Bytes of output kept per terminal for pollers that are behind. */
+const PTY_KEEP_CHARS = 4_000_000
+/** Characters returned by one poll. */
+const PTY_POLL_CHARS = 65_536
+let ptyModule
 
-/** Run one command through PowerShell, echoing nothing back to a terminal. */
-async function runShell(ctx, request) {
+/** Load the node-pty that ships beside the Host runtime; undefined when it is missing. */
+function loadPty() {
+  if (ptyModule !== undefined) return ptyModule
+  try {
+    const require = createRequire(import.meta.url)
+    const resources = process.resourcesPath ?? join(dirname(process.execPath), 'resources')
+    ptyModule = require(join(resources, 'app.asar', 'dsh', 'node_modules', 'node-pty'))
+  } catch (error) {
+    try {
+      ptyModule = createRequire(import.meta.url)('node-pty')
+    } catch (fallback) {
+      ptyModule = null
+    }
+  }
+  return ptyModule ?? undefined
+}
+
+/** Dispatch one terminal request: GET polls output, POST creates or controls a shell. */
+async function ptyAnswer(ctx, request) {
+  if (request.method === 'GET') {
+    const query = new URL(request.url).searchParams
+    return pollTerminal(query.get('id'), Number(query.get('since') ?? 0))
+  }
   let body
   try {
     body = await request.json()
   } catch (error) {
     return json({ kind: 'error', message: 'malformed body' }, 400)
   }
-  const { sessionId, cwd, command } = body ?? {}
-  if (typeof command !== 'string' || command.trim() === '') return json({ kind: 'error', message: 'empty command' }, 400)
-  const located = await locate(ctx, request, sessionId, cwd)
+  if (body.action === 'create') return createTerminal(ctx, request, body)
+  const term = terminals.get(body.id)
+  if (term === undefined) return json({ kind: 'gone' }, 404)
+  if (term.sessionId !== body.sessionId) return json({ kind: 'out-of-scope' }, 403)
+  if (body.action === 'input' && typeof body.data === 'string') {
+    term.proc.write(body.data)
+    return json({ kind: 'ok' })
+  }
+  if (body.action === 'resize') {
+    try {
+      term.proc.resize(clampInt(body.cols, 1, 500), clampInt(body.rows, 1, 200))
+    } catch (error) {
+      // a dying process cannot resize
+    }
+    return json({ kind: 'ok' })
+  }
+  if (body.action === 'dispose') {
+    try {
+      term.proc.kill()
+    } catch (error) {
+      // already gone
+    }
+    terminals.delete(body.id)
+    return json({ kind: 'ok' })
+  }
+  return json({ kind: 'error', message: 'unknown action' }, 400)
+}
+
+/** Start a persistent shell in the workspace directory and remember its output stream. */
+async function createTerminal(ctx, request, body) {
+  const pty = loadPty()
+  if (pty === undefined) return json({ kind: 'unavailable', message: 'node-pty is missing' }, 501)
+  const located = await locate(ctx, request, body.sessionId, body.cwd)
   if (located.error !== undefined) return located.error
-  const quoted = located.path.replace(/'/gu, "''")
-  const script = "$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8; Set-Location -LiteralPath '" + quoted + "'; " + command
-  return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-      timeout: SHELL_TIMEOUT_MS,
-      maxBuffer: 8 * 1024 * 1024,
-      windowsHide: true,
-      encoding: 'utf8',
-    }, (error, stdout, stderr) => {
-      const raw = (stdout ?? '') + (stderr ?? '')
-      const truncated = raw.length > SHELL_MAX_BYTES
-      resolve(json({
-        kind: 'output',
-        out: truncated ? raw.slice(0, SHELL_MAX_BYTES) : raw,
-        code: error === null ? 0 : (typeof error.code === 'number' ? error.code : 1),
-        timedOut: error !== null && error.killed === true,
-        truncated,
-      }))
+  const cols = clampInt(body.cols, 20, 500)
+  const rows = clampInt(body.rows, 4, 200)
+  const shell = process.platform === 'win32' ? 'powershell.exe' : (process.env.SHELL ?? '/bin/bash')
+  const args = process.platform === 'win32' ? ['-NoLogo'] : ['-l']
+  let proc
+  try {
+    proc = pty.spawn(shell, args, {
+      name: 'xterm-256color',
+      cols,
+      rows,
+      cwd: located.path,
+      env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
     })
+  } catch (error) {
+    return json({ kind: 'error', message: String(error.message ?? error) }, 500)
+  }
+  const id = randomUUID()
+  const term = { id, sessionId: body.sessionId, proc, chunks: [], size: 0, alive: true, exitCode: null }
+  terminals.set(id, term)
+  proc.onData(data => {
+    term.chunks.push({ start: term.size, data })
+    term.size += data.length
+    trimChunks(term)
   })
+  proc.onExit(event => {
+    term.alive = false
+    term.exitCode = event.exitCode
+  })
+  return json({ kind: 'ok', id, cwd: located.path, shell })
+}
+
+/** Drop the oldest output once one terminal holds more than the keep budget. */
+function trimChunks(term) {
+  while (term.chunks.length > 1 && term.size - term.chunks[0].start > PTY_KEEP_CHARS) term.chunks.shift()
+}
+
+/** Return output after `since`, plus the next offset and whether the shell is alive. */
+function pollTerminal(id, since) {
+  const term = terminals.get(id)
+  if (term === undefined) return json({ kind: 'gone' }, 404)
+  const base = term.chunks.length === 0 ? term.size : term.chunks[0].start
+  const from = Number.isFinite(since) && since >= base ? since : base
+  let text = ''
+  for (const chunk of term.chunks) {
+    if (chunk.start + chunk.data.length <= from) continue
+    text += chunk.start >= from ? chunk.data : chunk.data.slice(from - chunk.start)
+    if (text.length >= PTY_POLL_CHARS) break
+  }
+  if (text.length > PTY_POLL_CHARS) text = text.slice(0, PTY_POLL_CHARS)
+  return json({ kind: 'ok', chunk: text, next: from + text.length, alive: term.alive, exitCode: term.exitCode })
+}
+
+/** Clamp one numeric field; non-numeric input falls back to the minimum. */
+function clampInt(value, low, high) {
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.min(Math.max(Math.round(number), low), high) : low
+}
+
+/** Files the terminal renderer needs, served from this plugin's own vendor directory. */
+async function vendorFile(request) {
+  const name = decodeURIComponent(new URL(request.url).pathname.slice(VENDOR_ROUTE.length))
+  if (!['xterm.js', 'xterm.css', 'addon-fit.js'].includes(name)) return json({ kind: 'not-found' }, 404)
+  try {
+    const text = await readFile(new URL('vendor/' + name, import.meta.url), 'utf8')
+    const type = name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+    return new Response(text, { status: 200, headers: { 'content-type': type, 'cache-control': 'no-cache' } })
+  } catch (error) {
+    return json({ kind: 'error', message: String(error.message ?? error) }, 500)
+  }
 }
 
 /** Append one client diagnostic line so a failed registration can be read from disk. */

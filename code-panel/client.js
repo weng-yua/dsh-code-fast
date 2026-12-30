@@ -35,7 +35,8 @@ window.__ModuleLoader__.load({
     const SEARCH_ROUTE = '/api/plugin-code-panel/search'
     const LIST_ROUTE = '/api/plugin-code-panel/list'
     const FS_ROUTE = '/api/plugin-code-panel/fs'
-    const SHELL_ROUTE = '/api/plugin-code-panel/shell'
+    const PTY_ROUTE = '/api/plugin-code-panel/pty'
+    const VENDOR_ROUTE = '/api/plugin-code-panel/vendor/'
 
     const zh = {
       open: '代码', openHint: '在侧栏用代码面板打开这个文件', search: '搜索', searchHint: '在侧栏搜索文件名或内容',
@@ -54,6 +55,7 @@ window.__ModuleLoader__.load({
       copyPath: '复制路径', copyRelative: '复制相对路径', reveal: '在资源管理器中打开',
       rename: '重命名', delete: '删除', newFile: '新建文件', newDir: '新建文件夹',
       terminal: '终端', clear: '清空', runHint: '输入命令，回车执行', running: '运行中…',
+      restart: '重启', close: '关闭', terminalUnavailable: '当前环境缺少终端组件（node-pty）',
       confirm: '确定', cancel: '取消', exists: '同名文件或文件夹已存在', 'invalid-name': '名称不能包含 \\ / : * ? " < > |',
     }
     const en = {
@@ -73,6 +75,7 @@ window.__ModuleLoader__.load({
       copyPath: 'Copy path', copyRelative: 'Copy relative path', reveal: 'Reveal in Explorer',
       rename: 'Rename', delete: 'Delete', newFile: 'New file', newDir: 'New folder',
       terminal: 'Terminal', clear: 'Clear', runHint: 'Type a command and press Enter', running: 'Running…',
+      restart: 'Restart', close: 'Close', terminalUnavailable: 'The terminal runtime (node-pty) is missing in this environment',
       confirm: 'OK', cancel: 'Cancel', exists: 'A file or folder with that name already exists', 'invalid-name': 'Names cannot contain \\ / : * ? " < > |',
     }
 
@@ -134,6 +137,15 @@ window.__ModuleLoader__.load({
 .dsh-cp-itemPath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
 .dsh-cp-itemLine { overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
 .dsh-cp-foot { flex: none; padding: 4px 10px; border-top: 0.5px solid var(--dsw-alias-border-l3); color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-family); font-size: 11px; }
+
+.dsh-cp-term { display: flex; flex: none; flex-direction: column; min-height: 80px; border-top: 0.5px solid var(--dsw-alias-border-l3); background: #1e1e1e; color: #d4d4d4; }
+.dsh-cp-termHead { display: flex; flex: none; align-items: center; gap: 6px; padding: 2px 8px; background: #252526; border-bottom: 0.5px solid #333; font-family: var(--dsw-font-family); font-size: 11px; color: #9da5b4; }
+.dsh-cp-termPath { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cp-termBtn { flex: none; height: 20px; padding: 0 6px; border: 0; border-radius: 3px; background: none; color: #c5c5c5; font-family: var(--dsw-font-family); font-size: 11px; cursor: pointer; }
+.dsh-cp-termBtn:hover { background: #37373d; }
+.dsh-cp-termBox { flex: 1; min-height: 0; padding: 4px 8px; overflow: hidden; }
+.dsh-cp-termBox .xterm { height: 100%; }
+.dsh-cp-termError { padding: 6px 10px; color: #e06c75; font-family: var(--dsw-font-family); font-size: 12px; }
 `
 
     /** Last path segment, for titles and labels. */
@@ -190,6 +202,35 @@ window.__ModuleLoader__.load({
         .then(data => ({ ok: response.ok, data })))
     }
 
+    /** Load xterm.js and its fit addon once, from the files this plugin serves. */
+    let xtermLoader
+    function loadXterm() {
+      if (xtermLoader !== undefined) return xtermLoader
+      xtermLoader = new Promise((resolve, reject) => {
+        if (document.querySelector('link[data-dsh-cp-xterm]') === null) {
+          const link = document.createElement('link')
+          link.rel = 'stylesheet'
+          link.href = VENDOR_ROUTE + 'xterm.css'
+          link.setAttribute('data-dsh-cp-xterm', '')
+          document.head.appendChild(link)
+        }
+        const loadScript = (name, present) => new Promise((done, fail) => {
+          if (present()) { done(); return }
+          const script = document.createElement('script')
+          script.src = VENDOR_ROUTE + name
+          script.async = true
+          script.onload = () => done()
+          script.onerror = () => fail(new Error('cannot load ' + name))
+          document.head.appendChild(script)
+        })
+        loadScript('xterm.js', () => typeof window.Terminal === 'function')
+          .then(() => loadScript('addon-fit.js', () => window.FitAddon !== undefined && window.FitAddon.FitAddon !== undefined))
+          .then(() => resolve())
+          .catch(reject)
+      })
+      return xtermLoader
+    }
+
     /** Human-readable reason for one Host answer. */
     function reasonOf(translate, data) {
       if (data === null || data === undefined) return translate('failed', { message: 'unknown' })
@@ -202,38 +243,6 @@ window.__ModuleLoader__.load({
       if (data.kind === 'missing') return translate('failed', { message: 'missing' })
       if (data.kind === 'stale') return translate('stale')
       return translate('failed', { message: String(data.message !== undefined ? data.message : data.kind) })
-    }
-
-    /** Colours used by the terminal view for the standard ANSI foreground codes. */
-    const ANSI_COLORS = {
-      30: '#8b949e', 31: '#e06c75', 32: '#98c379', 33: '#e5c07b', 34: '#61afef', 35: '#c678dd', 36: '#56b6c2', 37: '#d7dae0',
-      90: '#7f848e', 91: '#e06c75', 92: '#98c379', 93: '#e5c07b', 94: '#61afef', 95: '#c678dd', 96: '#56b6c2', 97: '#ffffff',
-    }
-
-    /** Turn one output line into coloured spans, dropping any escape it cannot use. */
-    function ansiSpans(line) {
-      const clean = line.replace(/\u001b\[[0-9;?]*[A-Za-z]/gu, match => match.endsWith('m') ? match : '')
-      const spans = []
-      let last = 0
-      let color
-      let bold = false
-      let key = 0
-      for (const match of clean.matchAll(/\u001b\[([0-9;]*)m/gu)) {
-        const chunk = clean.slice(last, match.index)
-        if (chunk !== '') spans.push({ key: key++, text: chunk, color, bold })
-        for (const code of match[1].split(';')) {
-          const value = Number(code === '' ? 0 : code)
-          if (value === 0) { color = undefined; bold = false }
-          else if (value === 1) bold = true
-          else if (value === 22) bold = false
-          else if (ANSI_COLORS[value] !== undefined) color = ANSI_COLORS[value]
-          else if (value === 39) color = undefined
-        }
-        last = match.index + match[0].length
-      }
-      const tail = clean.slice(last)
-      if (tail !== '') spans.push({ key: key++, text: tail, color, bold })
-      return spans
     }
 
     /** Workspace root seen by the newest listing, used for relative paths. */
@@ -372,8 +381,14 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(null)
       const [status, setStatus] = React.useState({ kind: 'idle' })
       const [menu, setMenu] = React.useState(null)
-      const termRef = React.useRef(null)
-      const [term, setTerm] = React.useState({ open: false, height: 220, entries: [], input: '', busy: false, history: [], pointer: -1 })
+      const termBoxRef = React.useRef(null)
+      const termInstanceRef = React.useRef(null)
+      const termFitRef = React.useRef(null)
+      const termResizeRef = React.useRef(null)
+      const ptyIdRef = React.useRef(undefined)
+      const ptyTimerRef = React.useRef(undefined)
+      const ptySinceRef = React.useRef(0)
+      const [term, setTerm] = React.useState({ open: false, height: 240, phase: 'idle', error: undefined })
       React.useEffect(() => { report('file tab props: ' + Object.keys(props).sort().join(',')) }, [])
       const bodyRef = React.useRef(null)
       const preRef = React.useRef(null)
@@ -448,56 +463,181 @@ window.__ModuleLoader__.load({
           })
           .catch(error => { setStatus({ kind: 'failed', data: { kind: 'error', message: String(error.message !== undefined ? error.message : error) } }) })
       }
-      /** Folder the terminal runs in: the open file's own directory. */
+      /** Folder the terminal starts in: the open file's own directory. */
       const termCwd = path === undefined ? undefined : (() => {
         const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
         return at <= 0 ? path : path.slice(0, at)
       })()
 
-      /** Run one command and append its output to the terminal view. */
-      const runCommand = () => {
-        const command = term.input.trim()
-        if (command === '' || term.busy || path === undefined) return
-        setTerm(state => ({
-          ...state,
-          busy: true,
-          input: '',
-          pointer: -1,
-          history: [command, ...state.history].slice(0, 50),
-          entries: [...state.entries, { kind: 'cmd', text: command }],
-        }))
-        fetchJson(SHELL_ROUTE, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ sessionId, cwd: termCwd, command }),
-        })
-          .then(result => {
-            const data = result.data
-            const entry = data.kind === 'output'
-              ? { kind: 'out', text: data.out, failed: data.code !== 0, code: data.code, truncated: data.truncated === true, timedOut: data.timedOut === true }
-              : { kind: 'out', text: reasonOf(translate, data), failed: true }
-            setTerm(state => ({ ...state, busy: false, entries: [...state.entries, entry] }))
+      /** Stop the output poller. */
+      const stopPolling = () => {
+        if (ptyTimerRef.current !== undefined) {
+          clearTimeout(ptyTimerRef.current)
+          ptyTimerRef.current = undefined
+        }
+      }
+
+      /** Close the shell of this tab and clear the terminal view. */
+      const teardownTerminal = () => {
+        stopPolling()
+        const id = ptyIdRef.current
+        ptyIdRef.current = undefined
+        if (id !== undefined) {
+          fetch(PTY_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'dispose', sessionId, id }),
+          }).catch(() => undefined)
+        }
+        if (termResizeRef.current !== null) {
+          termResizeRef.current.disconnect()
+          termResizeRef.current = null
+        }
+        if (termInstanceRef.current !== null) {
+          termInstanceRef.current.dispose()
+          termInstanceRef.current = null
+        }
+        termFitRef.current = null
+        if (termBoxRef.current !== null) termBoxRef.current.innerHTML = ''
+      }
+
+      /** Refit the terminal to the box it currently occupies. */
+      const fitTerminal = () => {
+        const fit = termFitRef.current
+        if (fit !== null && fit !== undefined) {
+          try {
+            fit.fit()
+          } catch (error) {
+            // a hidden or zero-sized box cannot be measured
+          }
+        }
+      }
+
+      /** Keep reading output until the shell exits. */
+      const pollPty = id => {
+        fetch(PTY_ROUTE + '?id=' + encodeURIComponent(id) + '&since=' + ptySinceRef.current, { headers: { accept: 'application/json' } })
+          .then(response => response.json())
+          .then(data => {
+            if (ptyIdRef.current !== id) return
+            const instance = termInstanceRef.current
+            if (data.kind !== 'ok') {
+              if (instance !== null) instance.write('\r\n[terminal closed]\r\n')
+              return
+            }
+            if (typeof data.chunk === 'string' && data.chunk !== '') {
+              ptySinceRef.current = data.next
+              if (instance !== null) instance.write(data.chunk)
+            }
+            if (data.alive === false) {
+              if (instance !== null) instance.write('\r\n[process exited]\r\n')
+              ptyIdRef.current = undefined
+              return
+            }
+            ptyTimerRef.current = setTimeout(() => { pollPty(id) }, 50)
           })
-          .catch(error => {
-            setTerm(state => ({ ...state, busy: false, entries: [...state.entries, { kind: 'out', text: String(error.message === undefined ? error : error.message), failed: true }] }))
+          .catch(() => {
+            if (ptyIdRef.current === id) ptyTimerRef.current = setTimeout(() => { pollPty(id) }, 500)
           })
       }
 
-      /** Drag the divider to resize the terminal. */
-      const dragDivider = event => {
-        event.preventDefault()
-        const startY = event.clientY
-        const startHeight = term.height
-        const move = moved => {
-          const next = Math.min(Math.max(startHeight + (startY - moved.clientY), 80), 620)
-          setTerm(state => ({ ...state, height: next }))
+      /** Create the xterm view and its shell on first open. */
+      const startTerminal = () => {
+        if (path === undefined || termCwd === undefined) return
+        if (termInstanceRef.current !== null) {
+          fitTerminal()
+          termInstanceRef.current.focus()
+          return
         }
-        const up = () => {
-          window.removeEventListener('pointermove', move)
-          window.removeEventListener('pointerup', up)
-        }
-        window.addEventListener('pointermove', move)
-        window.addEventListener('pointerup', up)
+        report('terminal: start for ' + termCwd)
+        setTerm(state => ({ ...state, phase: 'starting', error: undefined }))
+        loadXterm().then(() => {
+          if (termBoxRef.current === null) return
+          const box = termBoxRef.current
+          box.innerHTML = ''
+          const instance = new window.Terminal({
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+            fontSize: 12,
+            cursorBlink: true,
+            scrollback: 3000,
+            theme: {
+              background: '#1e1e1e', foreground: '#d4d4d4', cursor: '#ffffff', selectionBackground: '#264f78',
+              black: '#000000', red: '#cd3131', green: '#0dbc79', yellow: '#e5e510', blue: '#2472c8', magenta: '#bc3fbc', cyan: '#11a8cd', white: '#e5e5e5',
+              brightBlack: '#666666', brightRed: '#f14c4c', brightGreen: '#23d18b', brightYellow: '#f5f543', brightBlue: '#3b8eea', brightMagenta: '#d670d6', brightCyan: '#29b8db', brightWhite: '#ffffff',
+            },
+          })
+          const fit = window.FitAddon !== undefined && window.FitAddon.FitAddon !== undefined ? new window.FitAddon.FitAddon() : undefined
+          if (fit !== undefined) instance.loadAddon(fit)
+          instance.open(box)
+          termInstanceRef.current = instance
+          termFitRef.current = fit
+          if (typeof ResizeObserver !== 'undefined') {
+            const observer = new ResizeObserver(() => { fitTerminal() })
+            observer.observe(box)
+            termResizeRef.current = observer
+          }
+          fitTerminal()
+          instance.attachCustomKeyEventHandler(event => {
+            if (event.type !== 'keydown') return true
+            if (event.ctrlKey && !event.shiftKey && (event.key === 'c' || event.key === 'C')) {
+              if (instance.hasSelection()) {
+                if (navigator.clipboard !== undefined) navigator.clipboard.writeText(instance.getSelection()).catch(() => undefined)
+                return false
+              }
+              return true
+            }
+            if (event.ctrlKey && (event.key === 'v' || event.key === 'V')) {
+              if (navigator.clipboard !== undefined) navigator.clipboard.readText().then(clipped => { if (clipped !== '') instance.paste(clipped) }).catch(() => undefined)
+              return false
+            }
+            return true
+          })
+          fetchJson(PTY_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ action: 'create', sessionId, cwd: termCwd, cols: instance.cols, rows: instance.rows }),
+          })
+            .then(result => {
+              if (result.data.kind !== 'ok') {
+                const message = result.data.kind === 'unavailable' ? translate('terminalUnavailable') : reasonOf(translate, result.data)
+                setTerm(state => ({ ...state, phase: 'failed', error: message }))
+                return
+              }
+              ptyIdRef.current = result.data.id
+              ptySinceRef.current = 0
+              setTerm(state => ({ ...state, phase: 'ready' }))
+              instance.onData(data => {
+                const id = ptyIdRef.current
+                if (id === undefined) return
+                fetch(PTY_ROUTE, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ action: 'input', sessionId, id, data }),
+                }).catch(() => undefined)
+              })
+              instance.onResize(size => {
+                const id = ptyIdRef.current
+                if (id === undefined) return
+                fetch(PTY_ROUTE, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ action: 'resize', sessionId, id, cols: size.cols, rows: size.rows }),
+                }).catch(() => undefined)
+              })
+              instance.focus()
+              pollPty(result.data.id)
+            })
+            .catch(error => {
+              setTerm(state => ({ ...state, phase: 'failed', error: String(error.message === undefined ? error : error.message) }))
+            })
+        }).catch(error => {
+          setTerm(state => ({ ...state, phase: 'failed', error: String(error.message === undefined ? error : error.message) }))
+        })
+      }
+
+      /** Close the current shell and open a fresh one in the same directory. */
+      const restartTerminal = () => {
+        teardownTerminal()
+        startTerminal()
       }
 
       /** Quote the selection inside this tab, or the file path when nothing is selected. */
@@ -667,55 +807,27 @@ window.__ModuleLoader__.load({
               },
             })))
       }
-      /** Scroll the output area to the newest line. */
       React.useEffect(() => {
-        const area = termRef.current
-        if (area !== null) area.scrollTop = area.scrollHeight
-      }, [term.entries.length, term.open])
+        if (term.open) startTerminal()
+      }, [term.open])
+
+      React.useEffect(() => {
+        if (!term.open) return undefined
+        const frame = requestAnimationFrame(() => { fitTerminal() })
+        return () => { cancelAnimationFrame(frame) }
+      }, [term.height, term.open])
+
+      React.useEffect(() => () => { teardownTerminal() }, [])
 
       /** The terminal strip under the editor. */
       const terminalView = () => h('div', { className: 'dsh-cp-term', style: { height: term.height } },
-        h('pre', { className: 'dsh-cp-termOut', ref: termRef },
-          term.entries.map((entry, index) => entry.kind === 'cmd'
-            ? h('div', { key: 'c' + index, className: 'dsh-cp-termLine dsh-cp-termCmd' }, '> ' + entry.text)
-            : h('div', { key: 'o' + index }, String(entry.text === undefined ? '' : entry.text).split(/\r?\n/u).map((line, lineIndex) => h('div', {
-              key: 'o' + index + ':' + lineIndex,
-              className: 'dsh-cp-termLine' + (entry.failed === true ? ' dsh-cp-termFail' : ''),
-            }, ansiSpans(line).map(span => h('span', {
-              key: span.key,
-              style: span.color === undefined ? (span.bold ? { fontWeight: 600 } : undefined) : { color: span.color, fontWeight: span.bold ? 600 : undefined },
-            }, span.text)))))),
-        term.entries.length === 0 ? h('div', { className: 'dsh-cp-foot' }, translate('runHint')) : null),
-        h('div', { className: 'dsh-cp-termBar' },
-          h('span', { className: 'dsh-cp-termPrompt' }, '>'),
-          h('input', {
-            className: 'dsh-cp-termField',
-            value: term.input,
-            placeholder: term.busy ? translate('running') : translate('runHint'),
-            'aria-label': translate('terminal'),
-            onChange: event => { setTerm(state => ({ ...state, input: event.target.value })) },
-            onKeyDown: event => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                runCommand()
-              }
-              if (event.key === 'ArrowUp') {
-                event.preventDefault()
-                setTerm(state => {
-                  const at = Math.min(state.pointer + 1, state.history.length - 1)
-                  return at < 0 ? state : { ...state, pointer: at, input: state.history[at] }
-                })
-              }
-              if (event.key === 'ArrowDown') {
-                event.preventDefault()
-                setTerm(state => {
-                  const at = state.pointer - 1
-                  return { ...state, pointer: at, input: at < 0 ? '' : String(state.history[at] === undefined ? '' : state.history[at]) }
-                })
-              }
-            },
-          }),
-          h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setTerm(state => ({ ...state, entries: [] })) } }, translate('clear'))))
+        h('div', { className: 'dsh-cp-termHead' },
+          h('span', { className: 'dsh-cp-termPath' }, termCwd === undefined ? '' : termCwd),
+          h('span', { className: 'dsh-cp-spacer' }),
+          h('button', { type: 'button', className: 'dsh-cp-termBtn', onClick: () => { teardownTerminal(); setTerm(state => ({ ...state, open: false })) } }, translate('close')),
+          h('button', { type: 'button', className: 'dsh-cp-termBtn', onClick: restartTerminal }, translate('restart'))),
+        h('div', { className: 'dsh-cp-termBox', ref: termBoxRef }),
+        term.phase === 'failed' ? h('div', { className: 'dsh-cp-termError' }, term.error) : null)
 
       const shownHead = mode === 'changes' && git.phase === 'ready' && git.data.kind === 'modified'
         ? h('span', { className: 'dsh-cp-meta' }, '+' + git.data.added + ' −' + git.data.deleted)
