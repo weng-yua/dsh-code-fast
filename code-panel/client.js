@@ -35,6 +35,7 @@ window.__ModuleLoader__.load({
     const SEARCH_ROUTE = '/api/plugin-code-panel/search'
     const LIST_ROUTE = '/api/plugin-code-panel/list'
     const FS_ROUTE = '/api/plugin-code-panel/fs'
+    const SHELL_ROUTE = '/api/plugin-code-panel/shell'
 
     const zh = {
       open: '代码', openHint: '在侧栏用代码面板打开这个文件', search: '搜索', searchHint: '在侧栏搜索文件名或内容',
@@ -52,6 +53,7 @@ window.__ModuleLoader__.load({
       filesTitle: '工作区文件', filesGuide: '浏览工作区文件，可按文件名或内容搜索',
       copyPath: '复制路径', copyRelative: '复制相对路径', reveal: '在资源管理器中打开',
       rename: '重命名', delete: '删除', newFile: '新建文件', newDir: '新建文件夹',
+      terminal: '终端', clear: '清空', runHint: '输入命令，回车执行', running: '运行中…',
       confirm: '确定', cancel: '取消', exists: '同名文件或文件夹已存在', 'invalid-name': '名称不能包含 \\ / : * ? " < > |',
     }
     const en = {
@@ -70,6 +72,7 @@ window.__ModuleLoader__.load({
       filesTitle: 'Workspace files', filesGuide: 'Browse the workspace and search file names or contents',
       copyPath: 'Copy path', copyRelative: 'Copy relative path', reveal: 'Reveal in Explorer',
       rename: 'Rename', delete: 'Delete', newFile: 'New file', newDir: 'New folder',
+      terminal: 'Terminal', clear: 'Clear', runHint: 'Type a command and press Enter', running: 'Running…',
       confirm: 'OK', cancel: 'Cancel', exists: 'A file or folder with that name already exists', 'invalid-name': 'Names cannot contain \\ / : * ? " < > |',
     }
 
@@ -107,6 +110,17 @@ window.__ModuleLoader__.load({
 .dsh-cp-query { display: flex; flex: none; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
 .dsh-cp-field { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; outline: none; }
 .dsh-cp-list { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+.dsh-cp-vstack { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.dsh-cp-divider { flex: none; height: 6px; cursor: row-resize; }
+.dsh-cp-divider:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-cp-term { display: flex; flex: none; flex-direction: column; min-height: 60px; border-top: 0.5px solid var(--dsw-alias-border-l3); }
+.dsh-cp-termOut { flex: 1; min-height: 0; margin: 0; padding: 8px 12px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; }
+.dsh-cp-termLine { margin: 0; white-space: pre-wrap; word-break: break-all; }
+.dsh-cp-termCmd { color: var(--dsw-alias-label-primary); font-weight: 600; }
+.dsh-cp-termFail { color: #e06c75; }
+.dsh-cp-termBar { display: flex; flex: none; align-items: center; gap: 6px; padding: 5px 10px; border-top: 0.5px solid var(--dsw-alias-border-l3); }
+.dsh-cp-termPrompt { flex: none; color: var(--dsw-alias-label-tertiary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.dsh-cp-termField { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .dsh-cp-menu { position: fixed; z-index: 60; min-width: 168px; padding: 4px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-elevated, #fff); box-shadow: 0 6px 20px rgba(0,0,0,0.16); }
 .dsh-cp-menuItem { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family); font-size: 12px; text-align: left; cursor: pointer; }
 .dsh-cp-menuItem:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -188,6 +202,38 @@ window.__ModuleLoader__.load({
       if (data.kind === 'missing') return translate('failed', { message: 'missing' })
       if (data.kind === 'stale') return translate('stale')
       return translate('failed', { message: String(data.message !== undefined ? data.message : data.kind) })
+    }
+
+    /** Colours used by the terminal view for the standard ANSI foreground codes. */
+    const ANSI_COLORS = {
+      30: '#8b949e', 31: '#e06c75', 32: '#98c379', 33: '#e5c07b', 34: '#61afef', 35: '#c678dd', 36: '#56b6c2', 37: '#d7dae0',
+      90: '#7f848e', 91: '#e06c75', 92: '#98c379', 93: '#e5c07b', 94: '#61afef', 95: '#c678dd', 96: '#56b6c2', 97: '#ffffff',
+    }
+
+    /** Turn one output line into coloured spans, dropping any escape it cannot use. */
+    function ansiSpans(line) {
+      const clean = line.replace(/\u001b\[[0-9;?]*[A-Za-z]/gu, match => match.endsWith('m') ? match : '')
+      const spans = []
+      let last = 0
+      let color
+      let bold = false
+      let key = 0
+      for (const match of clean.matchAll(/\u001b\[([0-9;]*)m/gu)) {
+        const chunk = clean.slice(last, match.index)
+        if (chunk !== '') spans.push({ key: key++, text: chunk, color, bold })
+        for (const code of match[1].split(';')) {
+          const value = Number(code === '' ? 0 : code)
+          if (value === 0) { color = undefined; bold = false }
+          else if (value === 1) bold = true
+          else if (value === 22) bold = false
+          else if (ANSI_COLORS[value] !== undefined) color = ANSI_COLORS[value]
+          else if (value === 39) color = undefined
+        }
+        last = match.index + match[0].length
+      }
+      const tail = clean.slice(last)
+      if (tail !== '') spans.push({ key: key++, text: tail, color, bold })
+      return spans
     }
 
     /** Workspace root seen by the newest listing, used for relative paths. */
@@ -326,6 +372,8 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(null)
       const [status, setStatus] = React.useState({ kind: 'idle' })
       const [menu, setMenu] = React.useState(null)
+      const termRef = React.useRef(null)
+      const [term, setTerm] = React.useState({ open: false, height: 220, entries: [], input: '', busy: false, history: [], pointer: -1 })
       React.useEffect(() => { report('file tab props: ' + Object.keys(props).sort().join(',')) }, [])
       const bodyRef = React.useRef(null)
       const preRef = React.useRef(null)
@@ -400,6 +448,58 @@ window.__ModuleLoader__.load({
           })
           .catch(error => { setStatus({ kind: 'failed', data: { kind: 'error', message: String(error.message !== undefined ? error.message : error) } }) })
       }
+      /** Folder the terminal runs in: the open file's own directory. */
+      const termCwd = path === undefined ? undefined : (() => {
+        const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+        return at <= 0 ? path : path.slice(0, at)
+      })()
+
+      /** Run one command and append its output to the terminal view. */
+      const runCommand = () => {
+        const command = term.input.trim()
+        if (command === '' || term.busy || path === undefined) return
+        setTerm(state => ({
+          ...state,
+          busy: true,
+          input: '',
+          pointer: -1,
+          history: [command, ...state.history].slice(0, 50),
+          entries: [...state.entries, { kind: 'cmd', text: command }],
+        }))
+        fetchJson(SHELL_ROUTE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId, cwd: termCwd, command }),
+        })
+          .then(result => {
+            const data = result.data
+            const entry = data.kind === 'output'
+              ? { kind: 'out', text: data.out, failed: data.code !== 0, code: data.code, truncated: data.truncated === true, timedOut: data.timedOut === true }
+              : { kind: 'out', text: reasonOf(translate, data), failed: true }
+            setTerm(state => ({ ...state, busy: false, entries: [...state.entries, entry] }))
+          })
+          .catch(error => {
+            setTerm(state => ({ ...state, busy: false, entries: [...state.entries, { kind: 'out', text: String(error.message === undefined ? error : error.message), failed: true }] }))
+          })
+      }
+
+      /** Drag the divider to resize the terminal. */
+      const dragDivider = event => {
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = term.height
+        const move = moved => {
+          const next = Math.min(Math.max(startHeight + (startY - moved.clientY), 80), 620)
+          setTerm(state => ({ ...state, height: next }))
+        }
+        const up = () => {
+          window.removeEventListener('pointermove', move)
+          window.removeEventListener('pointerup', up)
+        }
+        window.addEventListener('pointermove', move)
+        window.addEventListener('pointerup', up)
+      }
+
       /** Quote the selection inside this tab, or the file path when nothing is selected. */
       const quote = () => {
         report('quote: inputActions=' + String(inputActions !== undefined) + ' path=' + String(path))
@@ -567,6 +667,56 @@ window.__ModuleLoader__.load({
               },
             })))
       }
+      /** Scroll the output area to the newest line. */
+      React.useEffect(() => {
+        const area = termRef.current
+        if (area !== null) area.scrollTop = area.scrollHeight
+      }, [term.entries.length, term.open])
+
+      /** The terminal strip under the editor. */
+      const terminalView = () => h('div', { className: 'dsh-cp-term', style: { height: term.height } },
+        h('pre', { className: 'dsh-cp-termOut', ref: termRef },
+          term.entries.map((entry, index) => entry.kind === 'cmd'
+            ? h('div', { key: 'c' + index, className: 'dsh-cp-termLine dsh-cp-termCmd' }, '> ' + entry.text)
+            : h('div', { key: 'o' + index }, String(entry.text === undefined ? '' : entry.text).split(/\r?\n/u).map((line, lineIndex) => h('div', {
+              key: 'o' + index + ':' + lineIndex,
+              className: 'dsh-cp-termLine' + (entry.failed === true ? ' dsh-cp-termFail' : ''),
+            }, ansiSpans(line).map(span => h('span', {
+              key: span.key,
+              style: span.color === undefined ? (span.bold ? { fontWeight: 600 } : undefined) : { color: span.color, fontWeight: span.bold ? 600 : undefined },
+            }, span.text)))))),
+        term.entries.length === 0 ? h('div', { className: 'dsh-cp-foot' }, translate('runHint')) : null),
+        h('div', { className: 'dsh-cp-termBar' },
+          h('span', { className: 'dsh-cp-termPrompt' }, '>'),
+          h('input', {
+            className: 'dsh-cp-termField',
+            value: term.input,
+            placeholder: term.busy ? translate('running') : translate('runHint'),
+            'aria-label': translate('terminal'),
+            onChange: event => { setTerm(state => ({ ...state, input: event.target.value })) },
+            onKeyDown: event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                runCommand()
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                setTerm(state => {
+                  const at = Math.min(state.pointer + 1, state.history.length - 1)
+                  return at < 0 ? state : { ...state, pointer: at, input: state.history[at] }
+                })
+              }
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                setTerm(state => {
+                  const at = state.pointer - 1
+                  return { ...state, pointer: at, input: at < 0 ? '' : String(state.history[at] === undefined ? '' : state.history[at]) }
+                })
+              }
+            },
+          }),
+          h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setTerm(state => ({ ...state, entries: [] })) } }, translate('clear'))))
+
       const shownHead = mode === 'changes' && git.phase === 'ready' && git.data.kind === 'modified'
         ? h('span', { className: 'dsh-cp-meta' }, '+' + git.data.added + ' −' + git.data.deleted)
         : null
@@ -580,17 +730,26 @@ window.__ModuleLoader__.load({
             shown !== null ? h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setShown(null) } }, translate('back')) : null,
             h('span', { className: 'dsh-cp-spacer' }),
             h('div', { className: 'dsh-cp-tabs' }, modeTabs),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cp-button',
+              'data-active': term.open ? 'true' : 'false',
+              onClick: () => { setTerm(state => ({ ...state, open: !state.open })) },
+            }, translate('terminal')),
             h('button', { type: 'button', className: 'dsh-cp-button', onClick: quote, title: translate('quoteHint') }, translate('quote')),
             h('button', { type: 'button', className: 'dsh-cp-button', disabled: !dirty || status.kind === 'saving', onClick: save }, translate('save')),
             h('button', { type: 'button', className: 'dsh-cp-button', onClick: () => { setRevision(value => value + 1) } }, translate('reload'))),
-          h('div', { className: 'dsh-cp-content' }, (() => {
-            try {
-              return content()
-            } catch (error) {
-              report('render failed: ' + String(error && error.stack !== undefined ? error.stack : error))
-              return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: String(error && error.message !== undefined ? error.message : error) }))
-            }
-          })()),
+          h('div', { className: 'dsh-cp-vstack' },
+            h('div', { className: 'dsh-cp-content', style: { flex: 1, minHeight: 0 } }, (() => {
+              try {
+                return content()
+              } catch (error) {
+                report('render failed: ' + String(error && error.stack !== undefined ? error.stack : error))
+                return h('div', { className: 'dsh-cp-note' }, translate('failed', { message: String(error && error.message !== undefined ? error.message : error) }))
+              }
+            })()),
+            term.open ? h('div', { className: 'dsh-cp-divider', onPointerDown: dragDivider, title: translate('terminal') }) : null,
+            term.open ? terminalView() : null),
           menu === null ? null : h(ContextMenu, { items: menu.items, x: menu.x, y: menu.y, onClose: () => { setMenu(null) } })))
     }
 

@@ -65,6 +65,12 @@ export function apply(ctx) {
     fetch: request => listing(ctx, request),
   })
   ctx.connection.fetch.register({
+    path: SHELL_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: request => runShell(ctx, request),
+  })
+  ctx.connection.fetch.register({
     path: FS_ROUTE,
     methods: ['POST'],
     requestBody: 'buffered',
@@ -277,6 +283,47 @@ async function fileOperation(ctx, request) {
 /** A single path segment: no separators, no traversal, not empty. */
 function isPlainName(name) {
   return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[\\/:*?"<>|]/u.test(name)
+}
+
+/** Runs one command in the Session workspace and returns its combined output. */
+const SHELL_ROUTE = '/api/plugin-code-panel/shell'
+/** One command may run this long before it is stopped. */
+const SHELL_TIMEOUT_MS = 120_000
+/** Output kept per command; the rest is reported as truncated. */
+const SHELL_MAX_BYTES = 200_000
+
+/** Run one command through PowerShell, echoing nothing back to a terminal. */
+async function runShell(ctx, request) {
+  let body
+  try {
+    body = await request.json()
+  } catch (error) {
+    return json({ kind: 'error', message: 'malformed body' }, 400)
+  }
+  const { sessionId, cwd, command } = body ?? {}
+  if (typeof command !== 'string' || command.trim() === '') return json({ kind: 'error', message: 'empty command' }, 400)
+  const located = await locate(ctx, request, sessionId, cwd)
+  if (located.error !== undefined) return located.error
+  const quoted = located.path.replace(/'/gu, "''")
+  const script = "$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8; Set-Location -LiteralPath '" + quoted + "'; " + command
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: SHELL_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error, stdout, stderr) => {
+      const raw = (stdout ?? '') + (stderr ?? '')
+      const truncated = raw.length > SHELL_MAX_BYTES
+      resolve(json({
+        kind: 'output',
+        out: truncated ? raw.slice(0, SHELL_MAX_BYTES) : raw,
+        code: error === null ? 0 : (typeof error.code === 'number' ? error.code : 1),
+        timedOut: error !== null && error.killed === true,
+        truncated,
+      }))
+    })
+  })
 }
 
 /** Append one client diagnostic line so a failed registration can be read from disk. */
